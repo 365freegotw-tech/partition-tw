@@ -1,0 +1,27 @@
+name: Build
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check storage calls
+        run: python build/check-storage-calls.py
+      - name: Build
+        run: dotnet build PartitionTW.slnx -c Release
+      - name: Test
+        run: dotnet test tests/PartitionTW.Tests -c Release --no-build
+      - name: Publish
+        shell: bash
+        run: bash build/publish.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PartitionTW-win-x64
+          path: publish/*.zip

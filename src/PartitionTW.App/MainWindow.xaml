@@ -1,0 +1,82 @@
+<Window x:Class="PartitionTW.App.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PartitionTW 磁區調整" Width="1050" Height="830" MinWidth="620" MinHeight="360" Background="#F4F7FA" Closing="OnClosing">
+  <Grid Margin="16">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <StackPanel Grid.Row="0" Margin="0,0,0,10">
+      <TextBlock Name="TitleText" Text="PartitionTW 磁區調整" FontSize="27" FontWeight="Bold" Foreground="#16324F" TextWrapping="Wrap" />
+      <WrapPanel Margin="0,6,0,0">
+        <ComboBox Name="LanguageBox" Width="100" SelectionChanged="LanguageChanged"><ComboBoxItem Content="繁體中文" IsSelected="True"/><ComboBoxItem Content="English"/></ComboBox>
+        <Button Name="RefreshButton" Content="重新整理" Click="RefreshClicked" Margin="8,0,0,0" Padding="14,5"/>
+        <Button Name="CancelReadButton" Content="取消讀取" Click="CancelReadClicked" Margin="8,0,0,0" Padding="14,5" Visibility="Collapsed"/>
+        <Button Name="ExportButton" Content="匯出紀錄" Click="ExportClicked" Margin="8,0,0,0" Padding="14,5"/>
+        <Button Name="SiteButton" Content="官方網站" Click="SiteClicked" Margin="8,0,0,0" Padding="14,5"/>
+      </WrapPanel>
+    </StackPanel>
+  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="0,0,8,8">
+    <Border Name="IntroPanel" Visibility="Collapsed" Background="#E8F2F7" Padding="14" Margin="0,0,0,14" CornerRadius="8">
+      <StackPanel>
+        <TextBlock Name="IntroText" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <WrapPanel>
+          <Button Name="IntroStoreButton" Click="DiskCheckStoreClicked" FontSize="16" Padding="8,4" Margin="0,0,8,0"/>
+          <Button Name="IntroWebButton" Click="DiskCheckWebClicked" FontSize="16" Padding="8,4" Margin="0,0,8,0"/>
+          <Button Name="IntroDismissButton" Click="IntroDismissClicked" FontSize="16" Padding="8,4"/>
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+    <Border Name="PendingPanel" Visibility="Collapsed" Background="#FFF0D9" BorderBrush="#9A3D00" BorderThickness="2" Padding="14" Margin="0,0,0,14" CornerRadius="8">
+      <StackPanel>
+        <TextBlock Name="PendingTitle" FontSize="20" FontWeight="Bold" Foreground="#713000" Text="未完成操作" TextWrapping="Wrap" />
+        <TextBlock Name="PendingText" FontSize="17" TextWrapping="Wrap" Margin="0,8,0,12"/>
+        <WrapPanel>
+          <Button Name="ResumeButton" Content="繼續建立新槽" Click="ResumeClicked" FontSize="16" Padding="12,7" Margin="0,0,10,0"/>
+          <Button Name="RestoreButton" Content="把空間併回原槽" Click="RestoreClicked" FontSize="16" Padding="12,7"/>
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+    <TextBlock Name="DisksLabel" Text="磁碟配置" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,8" TextWrapping="Wrap"/>
+    <StackPanel Name="DiskBars" Margin="0,0,0,18"/>
+    <Border Background="White" BorderBrush="#D6DEE7" BorderThickness="1" CornerRadius="8" Padding="16">
+      <StackPanel>
+        <TextBlock Name="ActionLabel" Text="選擇操作" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <WrapPanel Margin="0,10,0,8">
+          <RadioButton Name="CreateRadio" Content="切出新槽" IsChecked="True" Checked="ModeChanged" Margin="0,0,22,0"/>
+          <RadioButton Name="ExpandRadio" Content="合併／擴大" Checked="ModeChanged" Margin="0,0,22,0"/>
+          <RadioButton Name="DeleteRadio" Content="刪除分割區" Checked="ModeChanged" Margin="0,0,22,0"/>
+          <RadioButton Name="FormatRadio" Content="格式化資料槽" Checked="ModeChanged"/>
+        </WrapPanel>
+        <TextBlock Name="TargetLabel" Text="選擇來源分割區或未配置空間" Margin="0,4" TextWrapping="Wrap"/>
+        <ComboBox Name="TargetBox" MinWidth="480" HorizontalAlignment="Left" SelectionChanged="TargetChanged"/>
+        <WrapPanel Margin="0,12,0,0">
+          <StackPanel Name="SizePanel" Width="170" Margin="0,0,12,0"><TextBlock Name="SizeLabel" Text="大小 (GiB)" TextWrapping="Wrap"/><TextBox Name="SizeBox" Text="10" TextChanged="InputChanged"/></StackPanel>
+          <StackPanel Name="LetterPanel" Width="120" Margin="0,0,12,0"><TextBlock Name="LetterLabel" Text="新槽代號" TextWrapping="Wrap"/><ComboBox Name="LetterBox" SelectionChanged="InputChanged"/></StackPanel>
+          <StackPanel Name="FsPanel" Width="140" Margin="0,0,12,0"><TextBlock Name="FsLabel" Text="檔案系統" TextWrapping="Wrap"/><ComboBox Name="FsBox" SelectionChanged="InputChanged"><ComboBoxItem Content="NTFS" IsSelected="True"/><ComboBoxItem Content="exFAT"/></ComboBox></StackPanel>
+          <StackPanel Name="VolumePanel" Width="210"><TextBlock Name="VolumeLabel" Text="標籤" TextWrapping="Wrap"/><TextBox Name="VolumeBox" Text="新磁碟區" TextChanged="InputChanged"/></StackPanel>
+        </WrapPanel>
+        <TextBlock Name="LimitText" FontSize="16" Margin="0,10,0,0" Foreground="#364D62" TextWrapping="Wrap"/>
+        <Button Name="PreviewButton" Content="顯示調整前／調整後" Click="PreviewClicked" Width="190" HorizontalAlignment="Left" Margin="0,12,0,0" Padding="8"/>
+      </StackPanel>
+    </Border>
+    <Border Background="White" BorderBrush="#D6DEE7" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,16,0,0">
+      <StackPanel>
+        <TextBlock Name="BeforeLabel" Text="調整前" FontWeight="SemiBold" TextWrapping="Wrap"/><StackPanel Name="BeforeBar" Margin="0,5,0,12"/>
+        <TextBlock Name="AfterLabel" Text="調整後" FontWeight="SemiBold" TextWrapping="Wrap"/><StackPanel Name="AfterBar" Margin="0,5,0,12"/>
+        <TextBlock Name="AdviceText" FontSize="16" TextWrapping="Wrap" Foreground="#9A3D00" Margin="0,0,0,8"/>
+        <WrapPanel>
+          <Button Name="DeleteRightButton" Click="DeleteRightClicked" FontSize="16" Padding="10,6" Margin="0,0,10,0" Visibility="Collapsed"/>
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+  </StackPanel></ScrollViewer>
+    <Border Grid.Row="2" Background="White" BorderBrush="#D6DEE7" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,8,0,0">
+      <StackPanel>
+        <CheckBox Name="BackupBox" Content="我已備份" FontSize="16" Margin="0,0,0,4" Checked="ConfirmChanged" Unchecked="ConfirmChanged"/>
+        <StackPanel Name="SystemConfirmPanel" Visibility="Collapsed" Margin="0,4,0,0"><TextBlock Name="SystemConfirmLabel" FontSize="16" Text="系統槽：請輸入槽名（例如 C）再次確認" TextWrapping="Wrap"/><TextBox Name="SystemConfirmBox" FontSize="16" Width="100" HorizontalAlignment="Left" TextChanged="ConfirmChanged"/></StackPanel>
+        <WrapPanel Margin="0,4,0,0">
+          <Button Name="ExecuteButton" Content="切出新槽" Click="ExecuteClicked" FontSize="16" MinWidth="120" Padding="12,7" IsEnabled="False"/>
+          <Button Name="RepairButton" Click="RepairClicked" FontSize="16" Padding="10,6" Margin="10,0,0,0" Visibility="Collapsed"/>
+        </WrapPanel>
+        <ScrollViewer MaxHeight="64" VerticalScrollBarVisibility="Auto" Margin="0,8,0,0"><TextBlock Name="StatusText" FontSize="16" Text="請先選擇操作並預覽。" TextWrapping="Wrap"/></ScrollViewer>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

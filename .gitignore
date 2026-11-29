@@ -1,0 +1,16 @@
+bin/
+obj/
+__pycache__/
+*.pyc
+publish/
+*.log
+c-*.md
+c-*.log
+g-*.md
+g-*.log
+.vs/
+*.user
+.checkpoints/
+SAVEPOINT.md
+HANDOFF.json
+docs/

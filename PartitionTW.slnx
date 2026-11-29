@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PartitionTW.App/PartitionTW.App.csproj" />
+    <Project Path="src/PartitionTW.Core/PartitionTW.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PartitionTW.Tests/PartitionTW.Tests.csproj" />
+  </Folder>
+</Solution>

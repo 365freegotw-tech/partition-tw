@@ -1,0 +1,32 @@
+<Window x:Class="PartitionTW.App.ActionDialog" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="執行前確認" Width="850" Height="470" MinWidth="540" MinHeight="300"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" Background="#F8FAFC">
+  <Grid Margin="18">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <TextBlock Name="Headline" Grid.Row="0" FontSize="18" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,10"/>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"><Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0">
+        <TextBlock Name="MainCopy" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <TextBlock Name="Summary" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <TextBlock Name="Folders" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <TextBlock Name="OtherSystem" FontSize="16" TextWrapping="Wrap" Foreground="#8B1E2D" Margin="0,0,0,8"/>
+        <TextBlock Name="Hibernation" FontSize="16" TextWrapping="Wrap" Foreground="#8B1E2D"/>
+      </StackPanel>
+      <StackPanel Grid.Column="2">
+        <TextBlock Name="DiskCheckCopy" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+          <Button Name="StoreButton" Click="StoreClicked" FontSize="16" Padding="8,4" Margin="0,0,8,0"/>
+          <Button Name="WebButton" Click="WebClicked" FontSize="16" Padding="8,4"/>
+        </StackPanel>
+        <CheckBox Name="BackedUp" FontSize="16" Checked="InputChanged" Unchecked="InputChanged" Margin="0,0,0,8"/>
+        <TextBlock Name="TypeInstruction" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,5"/>
+        <TextBox Name="TypedTarget" FontSize="16" TextChanged="InputChanged" Padding="5"/>
+      </StackPanel>
+    </Grid></ScrollViewer>
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+      <Button Name="CancelButton" Click="CancelClicked" IsCancel="True" IsDefault="True" FontSize="16" Padding="16,7" Margin="0,0,10,0"/>
+      <Button Name="ActionButton" Click="ActionClicked" IsEnabled="False" FontSize="16" Padding="16,7"/>
+    </StackPanel>
+  </Grid>
+</Window>
