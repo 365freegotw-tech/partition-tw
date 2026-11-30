@@ -104,9 +104,9 @@ public class UiResourceTests
         Assert.Contains("https://keelungit.com/diskcheck-tw/", dialog);
         Assert.Contains("調整前建議先確認硬碟健康", resources);
         Assert.Contains("Check the drive's health before changing partitions", resources);
-        foreach (var text in new[] { "重要：刪除", "重要：格式化", "注意：{0} 裝有另一個 Windows", "注意：調整分割區大小時", "要把空間併入", "請輸入「{0}」" })
+        foreach (var text in new[] { "重要：刪除", "重要：格式化", "注意：{0} 裝有另一個 Windows", "注意：調整分割區大小時", "要把空間併入" })
             Assert.Contains(text, resources);
-        foreach (var text in new[] { "Deleting {0} permanently", "Formatting {0} erases", "contains another Windows", "Do not shut down", "To merge space", "Type “{0}”" })
+        foreach (var text in new[] { "Deleting {0} permanently", "Formatting {0} erases", "contains another Windows", "Do not shut down", "To merge space" })
             Assert.Contains(text, resources);
     }
     [Fact] public void ConfirmationTypographyAndFocusAreExplicit()
@@ -118,6 +118,10 @@ public class UiResourceTests
         Assert.Contains("Name=\"Headline\" Grid.Row=\"0\" FontSize=\"18\" FontWeight=\"Bold\"", xaml);
         Assert.Contains("IsCancel=\"True\" IsDefault=\"True\"", xaml);
         Assert.Contains("Loaded += (_, _) => CancelButton.Focus()", Source("src/PartitionTW.App/ActionDialog.xaml.cs"));
+        Assert.DoesNotContain("TextBox", xaml);
+        Assert.DoesNotContain("SystemConfirmBox", Source("src/PartitionTW.App/MainWindow.xaml"));
+        Assert.Contains("BackedUp.IsChecked == true", Source("src/PartitionTW.App/ActionDialog.xaml.cs"));
+        Assert.Contains("BackupBox.IsChecked == true", Source("src/PartitionTW.App/MainWindow.xaml.cs"));
     }
     [Fact] public void AutomaticVolumeCheckUsesScanOnly()
     {

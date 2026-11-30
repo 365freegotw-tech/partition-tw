@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace PartitionTW.Core;
 
-public sealed record Confirmation(bool BackedUp, string SystemDriveName, string TargetText = "", bool OtherSystemConfirmed = false);
+public sealed record Confirmation(bool BackedUp, bool OtherSystemConfirmed = false);
 public sealed record RunResult(bool Succeeded, string Message, StorageSnapshot Current, IReadOnlyList<ScanResult>? Checks = null, bool Incomplete = false);
 
 public sealed class OperationRunner(IStorageProvider provider, char? systemDrive, IVolumeProbe? probe = null, IPendingCreateStore? pendingStore = null, IPendingRecoveryStore? recoveryStore = null)
@@ -220,15 +220,11 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 if (!PartitionRules.IsWindows(source, systemDrive) && state.Hibernation == HibernationState.Active) return Stop("這個槽處於休眠或快速啟動狀態，請先進入該系統完整關機或停用快速啟動。");
                 if (!PartitionRules.IsWindows(source, systemDrive) && state.OtherWindows && !confirmation.OtherSystemConfirmed) return Stop("請先閱讀並確認其他 Windows 系統提示。");
             }
-            if (source is not null && PartitionRules.IsWindows(source, systemDrive) &&
-                !string.Equals(confirmation.SystemDriveName.Trim(), source.Letter?.ToString(), StringComparison.OrdinalIgnoreCase))
-                return Stop("系統槽名稱確認不符。");
             if (!provider.IsOnAcPower()) return Stop("筆電使用電池時不能執行，請接上電源。");
             var check = PartitionRules.Check(current, request, systemDrive);
             if (!check.Allowed) return Stop(check.Reason);
             if (request.Kind is Operation.Delete or Operation.Format)
             {
-                if (!ConfirmationRules.MatchesTarget(confirmation, source!)) return Stop("請勾選已備份並輸入正確的槽名或標籤。");
                 if (request.Kind == Operation.Delete)
                     return new DeleteService(provider, systemDrive).Execute(current, request, scans,
                         () => ReadTarget(current, request.DiskNumber, -1, 0, progress), progress);

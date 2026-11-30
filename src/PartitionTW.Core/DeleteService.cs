@@ -1,13 +1,5 @@
 namespace PartitionTW.Core;
 
-public static class ConfirmationRules
-{
-    public static bool MatchesTarget(Confirmation confirmation, PartitionInfo target) =>
-        confirmation.BackedUp && !string.IsNullOrWhiteSpace(confirmation.TargetText) &&
-        (string.Equals(confirmation.TargetText.Trim().TrimEnd(':'), target.Letter?.ToString(), StringComparison.OrdinalIgnoreCase) ||
-         !string.IsNullOrWhiteSpace(target.Label) && string.Equals(confirmation.TargetText.Trim(), target.Label, StringComparison.OrdinalIgnoreCase));
-}
-
 internal sealed class DeleteService(IStorageProvider provider, char? systemDrive)
 {
     public void DeleteRecovery(StorageSnapshot current, RecoveryPlan plan, IRecoveryProvider recovery)

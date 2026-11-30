@@ -20,8 +20,6 @@
           <Button Name="WebButton" Click="WebClicked" FontSize="16" Padding="8,4"/>
         </StackPanel>
         <CheckBox Name="BackedUp" FontSize="16" Checked="InputChanged" Unchecked="InputChanged" Margin="0,0,0,8"/>
-        <TextBlock Name="TypeInstruction" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,5"/>
-        <TextBox Name="TypedTarget" FontSize="16" TextChanged="InputChanged" Padding="5"/>
       </StackPanel>
     </Grid></ScrollViewer>
     <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">

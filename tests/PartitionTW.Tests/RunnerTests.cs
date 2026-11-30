@@ -90,7 +90,7 @@ public class RunnerTests
     private static OperationRequest Create(int source = 1, ulong offset = 0, char letter = 'D', string label = "Data", ulong bytes = 10 * G) =>
         new(Operation.Create, 0, source, bytes, offset, FileSystemKind.Ntfs, label, letter);
     private static RunResult Run(Fake f, StorageSnapshot preview, OperationRequest? request = null, Confirmation? confirmation = null) =>
-        new OperationRunner(f, 'C', f).Execute(preview, request ?? Create(), confirmation ?? new(true, "C"));
+        new OperationRunner(f, 'C', f).Execute(preview, request ?? Create(), confirmation ?? new(true));
     private sealed class PendingStore : IPendingCreateStore
     {
         public PendingCreate? Value;
@@ -110,7 +110,7 @@ public class RunnerTests
     {
         var initial = Initial(); var fake = new Fake(initial) { ReadDiskFailures = 1 };
         var store = new PendingStore(); var log = new List<string>();
-        var result = new OperationRunner(fake, 'C', fake, store).Execute(initial, Create(), new(true, "C"), log.Add);
+        var result = new OperationRunner(fake, 'C', fake, store).Execute(initial, Create(), new(true), log.Add);
         Assert.True(result.Succeeded, result.Message);
         Assert.Null(store.Value);
         Assert.Contains(log, x => x.Contains("READBACK disk=0 attempt=1") && x.Contains("result=failed") && x.Contains("elapsed_ms="));
@@ -121,7 +121,7 @@ public class RunnerTests
     {
         var initial = Initial(); var fake = new Fake(initial) { FailAt = "Create" };
         var store = new PendingStore();
-        var failed = new OperationRunner(fake, 'C', fake, store).Execute(initial, Create(), new(true, "C"));
+        var failed = new OperationRunner(fake, 'C', fake, store).Execute(initial, Create(), new(true));
         Assert.False(failed.Succeeded);
         Assert.True(failed.Incomplete);
         Assert.NotNull(store.Value);
@@ -137,7 +137,7 @@ public class RunnerTests
     {
         var initial = Initial(); var fake = new Fake(initial) { ReadDiskFailures = 3 };
         var store = new PendingStore(); var log = new List<string>();
-        var failed = new OperationRunner(fake, 'C', fake, store).Execute(initial, Create(), new(true, "C"), log.Add);
+        var failed = new OperationRunner(fake, 'C', fake, store).Execute(initial, Create(), new(true), log.Add);
         Assert.False(failed.Succeeded);
         Assert.True(failed.Incomplete);
         Assert.NotNull(store.Value);
@@ -166,7 +166,7 @@ public class RunnerTests
     {
         var initial = Initial(); var fake = new Fake(initial) { FailAt = "Create" };
         var store = new PendingStore();
-        Assert.True(new OperationRunner(fake, 'C', fake, store).Execute(initial, Create(), new(true, "C")).Incomplete);
+        Assert.True(new OperationRunner(fake, 'C', fake, store).Execute(initial, Create(), new(true)).Incomplete);
         fake.FailAt = null;
         fake.State = fake.State with { Disks = [fake.State.Disks[0] with { Identity = "replacement-disk" }] };
         var result = new OperationRunner(fake, 'C', fake, store).Recover(store.Value!, false);
@@ -174,8 +174,8 @@ public class RunnerTests
         Assert.True(result.Incomplete);
         Assert.DoesNotContain("Format", fake.Steps);
     }
-    [Fact] public void BackUpCheckboxRequired() { var s = Initial(); var f = new Fake(s); Assert.False(Run(f, s, confirmation: new(false, "C")).Succeeded); Assert.Empty(f.Steps); }
-    [Fact] public void SystemDriveNameRequired() { var s = Initial(); var f = new Fake(s); Assert.False(Run(f, s, confirmation: new(true, "D")).Succeeded); Assert.Empty(f.Steps); }
+    [Fact] public void BackUpCheckboxRequired() { var s = Initial(); var f = new Fake(s); Assert.False(Run(f, s, confirmation: new(false)).Succeeded); Assert.Empty(f.Steps); }
+    [Fact] public void SystemDriveRunsWithBackupOnly() { var s = Initial(); var f = new Fake(s); Assert.True(Run(f, s, confirmation: new(true)).Succeeded); Assert.Contains("Resize", f.Steps); }
     [Fact] public void BatteryBlocksMutation() { var s = Initial(); var f = new Fake(s) { Ac = false }; Assert.False(Run(f, s).Succeeded); Assert.Empty(f.Steps); }
     [Fact] public void ChangedLayoutBlocksMutation() { var s = Initial(); var f = new Fake(Initial(Part() with { Size = 90 * G })); Assert.False(Run(f, s).Succeeded); Assert.Empty(f.Steps); }
     [Theory][InlineData(Operation.Create)][InlineData(Operation.Expand)][InlineData(Operation.Delete)][InlineData(Operation.Format)]
@@ -191,7 +191,7 @@ public class RunnerTests
             _ => new(kind, 0, 2, 0)
         };
         var f = new Fake(changed);
-        var result = Run(f, preview, request, kind is Operation.Delete or Operation.Format ? new(true, "", "D") : new(true, ""));
+        var result = Run(f, preview, request, kind is Operation.Delete or Operation.Format ? new(true) : new(true));
         Assert.True(result.Succeeded, result.Message);
         Assert.NotEmpty(f.Steps);
     }
@@ -208,7 +208,7 @@ public class RunnerTests
             _ => old with { Letter = 'R' }
         };
         var f = new Fake(Initial(changed)); var log = new List<string>();
-        var result = new OperationRunner(f, 'C', f).Execute(preview, Create(), new(true, "C"), log.Add);
+        var result = new OperationRunner(f, 'C', f).Execute(preview, Create(), new(true), log.Add);
         Assert.False(result.Succeeded);
         Assert.Empty(f.Steps);
         Assert.Contains(log, x => x.Contains(field) && x.Contains("Disk 0 Partition 1"));
@@ -232,7 +232,7 @@ public class RunnerTests
     [Fact] public void ExistingFreeSpaceCreationDoesNotShrink()
     {
         var s = Initial(); var f = new Fake(s);
-        Assert.True(Run(f, s, Create(0, 101 * G), new(true, "")).Succeeded);
+        Assert.True(Run(f, s, Create(0, 101 * G), new(true)).Succeeded);
         Assert.Equal(["Create", "Format", "Label", "Letter", "Scan"], f.Steps);
     }
     [Fact] public void Disk1CreateUsesExpectedOffsetSizeAndStepOrder()
@@ -242,7 +242,7 @@ public class RunnerTests
         var snapshot = StorageSnapshot.FromJson(File.ReadAllBytes(Path.Combine(directory!.FullName, "tests", "fixtures", "win11-26h2-bridge-read.json")));
         var f = new Fake(snapshot);
         var request = new OperationRequest(Operation.Create, 1, 0, 10737418240UL, 214765142016UL, FileSystemKind.Ntfs, "DataS", 'S');
-        var result = new OperationRunner(f, 'C', f).Execute(snapshot, request, new(true, ""));
+        var result = new OperationRunner(f, 'C', f).Execute(snapshot, request, new(true));
         Assert.True(result.Succeeded, result.Message);
         Assert.Equal((1, 214765142016UL, 10737418240UL), f.CreatedGeometry);
         Assert.Equal(["Create", "Format", "Label", "Letter", "Scan"], f.Steps);
@@ -270,7 +270,7 @@ public class RunnerTests
             Assert.True(Run(f, s, Create(1, letter: letter, label: label, bytes: 40 * G)).Succeeded);
         }
         var d = f.State.Partitions.Single(x => x.Letter == 'D');
-        Assert.True(Run(f, f.Read(), Create(d.Number, letter: 'G', label: "Games"), new(true, "")).Succeeded);
+        Assert.True(Run(f, f.Read(), Create(d.Number, letter: 'G', label: "Games"), new(true)).Succeeded);
         Assert.Equal(["Docs", "Media", "Backup", "Games"], f.State.Partitions.Where(x => x.Number > 1).Select(x => x.Label).ToArray());
     }
     [Fact] public void CanExpandEAfterUserRemovesAdjacentF()
@@ -278,10 +278,10 @@ public class RunnerTests
         var e = Part(2, 101 * G, 30 * G, 'E') with { IsBoot = false };
         var fPart = Part(3, 131 * G, 30 * G, 'F') with { IsBoot = false };
         var s = Initial(Part(), e, fPart); var f = new Fake(s);
-        Assert.False(Run(f, s, new(Operation.Expand, 0, 2, 10 * G), new(true, "")).Succeeded);
+        Assert.False(Run(f, s, new(Operation.Expand, 0, 2, 10 * G), new(true)).Succeeded);
         Assert.Empty(f.Steps);
         f.State = Initial(Part(), e);
-        Assert.True(Run(f, f.State, new(Operation.Expand, 0, 2, 10 * G), new(true, "")).Succeeded);
+        Assert.True(Run(f, f.State, new(Operation.Expand, 0, 2, 10 * G), new(true)).Succeeded);
     }
     [Fact] public void DeleteReadbackReplacesSurvivingPartitionsForImmediateExpand()
     {
@@ -289,7 +289,7 @@ public class RunnerTests
         var s = Part(2, 161 * G, 40 * G, 'S') with { IsBoot = false };
         var initial = Initial(r, s);
         var fake = new Fake(initial) { PostDeleteSupportedMax = 250 * G };
-        var deleted = Run(fake, initial, new(Operation.Delete, 0, 2, 0), new(true, "", "S"));
+        var deleted = Run(fake, initial, new(Operation.Delete, 0, 2, 0), new(true));
         Assert.True(deleted.Succeeded, deleted.Message);
         Assert.DoesNotContain(deleted.Current.Partitions, p => p.Number == 2);
         Assert.Equal(250 * G, deleted.Current.Partitions.Single(p => p.Number == 1).SupportedMax);
@@ -303,7 +303,7 @@ public class RunnerTests
         var recovery = Part(3, 141 * G, G, null) with { IsBoot = false, GptType = "de94bba4-06d1-4d40-a16a-bfd50179d6ac" };
         var initial = Initial(c, d, recovery);
         var fake = new Fake(initial) { PostDeleteSupportedMax = 141 * G, RenumberAfterDelete = true };
-        var deleted = Run(fake, initial, new(Operation.Delete, 0, 2, 0), new(true, "", "D"));
+        var deleted = Run(fake, initial, new(Operation.Delete, 0, 2, 0), new(true));
         Assert.True(deleted.Succeeded, deleted.Message);
         var expanded = Run(fake, deleted.Current, new(Operation.Expand, 0, 1, 40 * G));
         Assert.True(expanded.Succeeded, expanded.Message);
@@ -323,18 +323,15 @@ public class RunnerTests
         Assert.Equal(101 * G, fake.State.Partitions.Single(PartitionRules.IsRecovery).Offset);
     }
     [Theory][InlineData(Operation.Delete)][InlineData(Operation.Format)]
-    public void DestructiveActionsNeedBackupAndTypedTarget(Operation kind)
+    public void DestructiveActionsNeedBackupButNoTypedTarget(Operation kind)
     {
         var d = Part(2, 101 * G, 30 * G, 'D') with { IsBoot = false, Label = "Archive" };
         var s = Initial(Part(), d); var request = new OperationRequest(kind, 0, 2, 0);
-        foreach (var confirmation in new[] { new Confirmation(false, "", "D"), new(true, "", ""), new(true, "", "wrong") })
-        {
-            var f = new Fake(s);
-            Assert.False(Run(f, s, request, confirmation).Succeeded);
-            Assert.Empty(f.Steps);
-        }
+        var blocked = new Fake(s);
+        Assert.False(Run(blocked, s, request, new(false)).Succeeded);
+        Assert.Empty(blocked.Steps);
         var good = new Fake(s);
-        Assert.True(Run(good, s, request, new(true, "", "Archive")).Succeeded);
+        Assert.True(Run(good, s, request, new(true)).Succeeded);
         Assert.Contains(kind == Operation.Delete ? "Delete" : "Format", good.Steps);
     }
     [Theory][InlineData(Operation.Delete)][InlineData(Operation.Format)]
@@ -343,9 +340,9 @@ public class RunnerTests
         var s = Initial(Part(), Part(2, 101 * G, 30 * G, 'D') with { IsBoot = false });
         var f = new Fake(s) { ProbeState = new(true, HibernationState.None, ["Windows"]) };
         var request = new OperationRequest(kind, 0, 2, 0);
-        Assert.False(Run(f, s, request, new(true, "", "D")).Succeeded);
+        Assert.False(Run(f, s, request, new(true)).Succeeded);
         Assert.Empty(f.Steps);
-        Assert.True(Run(f, s, request, new(true, "", "D", true)).Succeeded);
+        Assert.True(Run(f, s, request, new(true, true)).Succeeded);
     }
     [Theory][InlineData(Operation.Create)][InlineData(Operation.Expand)][InlineData(Operation.Delete)][InlineData(Operation.Format)]
     public void HibernatedOtherWindowsBlocksAllMutations(Operation kind)
@@ -353,7 +350,7 @@ public class RunnerTests
         var s = Initial(Part(), Part(2, 101 * G, 100 * G, 'D') with { IsBoot = false });
         var f = new Fake(s) { ProbeState = new(true, HibernationState.Active, []) };
         var request = kind switch { Operation.Create => Create(2, letter: 'E'), Operation.Expand => new(Operation.Expand, 0, 2, 10 * G), _ => new(kind, 0, 2, 0) };
-        Assert.False(Run(f, s, request, new(true, "", "D", true)).Succeeded);
+        Assert.False(Run(f, s, request, new(true, true)).Succeeded);
         Assert.Empty(f.Steps);
     }
     [Theory][InlineData(Operation.Create)][InlineData(Operation.Expand)]
@@ -364,7 +361,7 @@ public class RunnerTests
             var d = Part(2, 101 * G, 100 * G, 'D') with { IsBoot = false, FreeBytes = 70 * G, SupportedMax = 450 * G };
             var s = Initial(Part(), d); var f = new Fake(s) { ProbeState = new(other, HibernationState.None, []) };
             var request = kind == Operation.Create ? Create(2, letter: 'E') : new(Operation.Expand, 0, 2, 10 * G);
-            var result = Run(f, s, request, new(true, "", "", other));
+            var result = Run(f, s, request, new(true, other));
             Assert.True(result.Succeeded, result.Message);
             Assert.Equal(d.Offset, result.Current.Partitions.Single(x => x.Number == 2).Offset);
             Assert.Contains("Scan", f.Steps);
@@ -395,6 +392,6 @@ public class RunnerTests
     {
         var s = Initial(Part(), Part(2, 101 * G, 100 * G, 'D') with { IsBoot = false });
         var f = new Fake(s) { ProbeState = new(true, HibernationState.Unknown, []) };
-        Assert.True(Run(f, s, Create(2, letter: 'E'), new(true, "", "", true)).Succeeded);
+        Assert.True(Run(f, s, Create(2, letter: 'E'), new(true, true)).Succeeded);
     }
 }

@@ -242,7 +242,6 @@ public partial class MainWindow : Window
         if (DeleteRightButton is not null) DeleteRightButton.Visibility = Visibility.Collapsed;
         if (RepairButton is not null) RepairButton.Visibility = Visibility.Collapsed;
         _repairTarget = null;
-        if (SystemConfirmPanel is not null) SystemConfirmPanel.Visibility = Visibility.Collapsed;
         if (!_running && !_reading && _readError is null && StatusText is not null)
             SetStatus("請先選擇操作並預覽。");
     }
@@ -253,11 +252,8 @@ public partial class MainWindow : Window
     private void UpdateExecute()
     {
         if (ExecuteButton is null) return;
-        var source = _preview is null ? null : _snapshot?.Partitions.SingleOrDefault(x => x.DiskNumber == _preview.DiskNumber && x.Number == _preview.SourcePartition);
-        var system = source is not null && PartitionRules.IsWindows(source, SystemDrive());
         ExecuteButton.IsEnabled = !_running && _preview is not null && BackupBox.IsChecked == true &&
-            _pendingStore.Load() is null && _recoveryStore.Load() is null &&
-            (!system || string.Equals(SystemConfirmBox.Text.Trim(), source!.Letter?.ToString(), StringComparison.OrdinalIgnoreCase));
+            _pendingStore.Load() is null && _recoveryStore.Load() is null;
     }
     private void PreviewClicked(object sender, RoutedEventArgs e)
     {
@@ -278,7 +274,6 @@ public partial class MainWindow : Window
         _preview = mode == Operation.Create && t.Partition == 0 ? req with { Offset = result.TargetOffset } : req with { RebuildRecovery = rebuild };
         DrawBar(BeforeBar, _snapshot, t.Disk, null, false); DrawBar(AfterBar, _snapshot, t.Disk, _preview, true);
         var source = _snapshot.Partitions.SingleOrDefault(x => x.DiskNumber == t.Disk && x.Number == t.Partition);
-        SystemConfirmPanel.Visibility = source is not null && PartitionRules.IsWindows(source, SystemDrive()) ? Visibility.Visible : Visibility.Collapsed;
         ExecuteButton.Content = rebuild ? L.T("重建復原分割區並擴大") : PartitionRules.ActionButtonText(mode, _preview, source, L.T);
         ExecuteButton.Width = double.NaN;
         SetStatus("請先備份，核對調整前後配置，再確認執行。"); UpdateExecute();
@@ -445,7 +440,7 @@ public partial class MainWindow : Window
         }
         var target = preview.Partitions.SingleOrDefault(x => x.DiskNumber == request.DiskNumber && x.Number == request.SourcePartition);
         var probe = target?.Letter is char letter && !PartitionRules.IsWindows(target, SystemDrive()) ? _provider.Probe(letter) : new VolumeProbe(false, HibernationState.None, []);
-        var dialog = new ActionDialog(request, target, probe, SystemDrive()) { Owner = this };
+        var dialog = new ActionDialog(request, target, probe) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.Confirmation is null) return;
         _running = true; ExecuteButton.IsEnabled = false; RefreshButton.IsEnabled = false; PreviewButton.IsEnabled = false;
         DeleteRightButton.IsEnabled = false; RepairButton.Visibility = Visibility.Collapsed; _repairTarget = null;
@@ -545,7 +540,7 @@ public partial class MainWindow : Window
         if (VolumeBox.Text is "新磁碟區" or "New volume") VolumeBox.Text = L.T("新磁碟區");
         PreviewButton.Content = L.T("顯示調整前／調整後"); BeforeLabel.Text = L.T("調整前"); AfterLabel.Text = L.T("調整後");
         BackupBox.Content = L.T("我已備份");
-        SystemConfirmLabel.Text = L.T("系統槽：請輸入槽名（例如 C）再次確認"); ExecuteButton.Content = PartitionRules.ActionButtonText(ActionMode(), translate: L.T);
+        ExecuteButton.Content = PartitionRules.ActionButtonText(ActionMode(), translate: L.T);
         ShowIntro();
         if (_snapshot is not null && !_running)
         {

@@ -7,9 +7,6 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
         if (!request.RebuildRecovery || !confirmation.BackedUp || store.Load() is not null)
             return new(false, "請先確認備份並處理未完成操作。", snapshot);
         if (!RecoveryRebuild.TryGeometry(snapshot, request, systemDrive, out var plan, out var reason)) return new(false, reason, snapshot);
-        var source = snapshot.Partitions.Single(x => x.DiskNumber == request.DiskNumber && x.Number == request.SourcePartition);
-        if (PartitionRules.IsWindows(source, systemDrive) && !string.Equals(confirmation.SystemDriveName.Trim(), source.Letter?.ToString(), StringComparison.OrdinalIgnoreCase))
-            return new(false, "系統槽名稱確認不符。", snapshot);
         if (!storage.IsOnAcPower()) return new(false, "請接上電源後再繼續。", snapshot);
         ulong imageBytes;
         try { reason = RecoveryRebuild.Preflight(snapshot, plan!, recovery, systemDrive, out imageBytes); }

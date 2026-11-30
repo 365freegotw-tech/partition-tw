@@ -368,7 +368,7 @@ public class ReadCoordinatorTests
         source.TransientReadDiskFailures = 1;
         var runnerLog = new List<string>();
         var request = new OperationRequest(Operation.Create, 1, 2, 40 * G, 0, FileSystemKind.Ntfs, "NewS", 'S');
-        var runResult = new OperationRunner(source, 'C', source).Execute(snapshot, request, new(true, ""), line => { lock (runnerLog) runnerLog.Add(line); });
+        var runResult = new OperationRunner(source, 'C', source).Execute(snapshot, request, new(true), line => { lock (runnerLog) runnerLog.Add(line); });
         Assert.True(runResult.Succeeded, runResult.Message);
         Assert.Equal(1, source.WarmupCount);
         Assert.Contains(runnerLog, line => line.Contains("READBACK disk=1 attempt=1") && line.Contains("result=failed"));

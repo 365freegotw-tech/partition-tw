@@ -184,7 +184,7 @@ public class RecoveryRebuildTests
     public void RebuildsRecoveryAndPreservesCOffset(PartitionStyle style)
     {
         var state = Initial(style); var fake = new Fake(state); var store = new Store(); var log = new List<string>();
-        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(99 * G), new(true, "C"), log.Add);
+        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(99 * G), new(true), log.Add);
         Assert.True(result.Succeeded, result.Message);
         Assert.Null(store.Value);
         Assert.Equal(G, fake.State.Partitions.Single(p => p.Letter == 'C').Offset);
@@ -204,7 +204,7 @@ public class RecoveryRebuildTests
         var state = Initial();
         var fake = new Fake(state) { DisableLeavesImageOnRecovery = true, FailAt = failStaging ? "StageImage" : null };
         var store = new Store();
-        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C"));
+        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true));
         if (failStaging)
         {
             Assert.True(result.Incomplete);
@@ -237,7 +237,7 @@ public class RecoveryRebuildTests
     {
         var state = Initial(); var fake = new Fake(state) { FailAt = failAt }; var store = new Store();
         var runner = new OperationRunner(fake, 'C', recoveryStore: store);
-        var failed = runner.Execute(state, Request(), new(true, "C"));
+        var failed = runner.Execute(state, Request(), new(true));
         Assert.False(failed.Succeeded);
         Assert.True(failed.Incomplete);
         Assert.NotNull(store.Value);
@@ -253,7 +253,7 @@ public class RecoveryRebuildTests
     public void CrashAfterMutationCanResumeWithoutRepeatingDestructiveWork(string failAt)
     {
         var state = Initial(); var fake = new Fake(state) { FailAt = failAt, FailAfterMutation = true }; var store = new Store();
-        var failed = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C"));
+        var failed = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true));
         Assert.True(failed.Incomplete);
         fake.FailAt = null;
         var result = new RecoveryRebuildRunner(fake, fake, store, 'C').Continue(store.Value!, false);
@@ -263,7 +263,7 @@ public class RecoveryRebuildTests
     [Fact] public void EnableOnlyBeforeDeletionRestoresOriginalAndClearsPending()
     {
         var state = Initial(); var fake = new Fake(state) { FailAt = "DeleteRecovery" }; var store = new Store();
-        Assert.True(new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C")).Incomplete);
+        Assert.True(new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true)).Incomplete);
         fake.FailAt = null;
         var result = new RecoveryRebuildRunner(fake, fake, store, 'C').Continue(store.Value!, true);
         Assert.True(result.Succeeded, result.Message);
@@ -273,7 +273,7 @@ public class RecoveryRebuildTests
     [Fact] public void EnableOnlyAfterDeletionLeavesResumableStateOnC()
     {
         var state = Initial(); var fake = new Fake(state) { FailAt = "Resize" }; var store = new Store();
-        Assert.True(new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C")).Incomplete);
+        Assert.True(new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true)).Incomplete);
         fake.FailAt = null;
         var fallback = new RecoveryRebuildRunner(fake, fake, store, 'C').Continue(store.Value!, true);
         Assert.False(fallback.Succeeded);
@@ -286,25 +286,25 @@ public class RecoveryRebuildTests
     [Fact] public void OtherWindowsWinReAndOemFilesBlockBeforeMutation()
     {
         var state = Initial(); var fake = new Fake(state) { LocationPart = 9 }; var store = new Store();
-        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C"));
+        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true));
         Assert.False(result.Succeeded); Assert.Contains("其他 Windows", result.Message); Assert.Empty(fake.Steps);
         fake.LocationPart = 2; fake.Standard = false;
-        result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C"));
+        result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true));
         Assert.False(result.Succeeded); Assert.Contains("OEM", result.Message); Assert.Empty(fake.Steps);
     }
     [Fact] public void AlreadyDisabledWinReWithStagedImageCanRebuild()
     {
         var state = Initial(); var fake = new Fake(state) { Enabled = false, Staged = true }; var store = new Store();
-        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C"));
+        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true));
         Assert.True(result.Succeeded, result.Message);
         Assert.DoesNotContain("Disable", fake.Steps);
     }
     [Fact] public void MissingImageOrInsufficientCFreeSpaceBlocksBeforeMutation()
     {
         var state = Initial(); var fake = new Fake(state) { ImageSize = 0 }; var store = new Store();
-        Assert.False(new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C")).Succeeded);
+        Assert.False(new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true)).Succeeded);
         fake.ImageSize = 60 * G;
-        Assert.False(new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C")).Succeeded);
+        Assert.False(new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true)).Succeeded);
         Assert.Empty(fake.Steps);
     }
     [Fact] public void DisabledWinReWithoutLocationDoesNotAuthorizeDataDriveRecovery()
@@ -314,7 +314,7 @@ public class RecoveryRebuildTests
             R() with { Number = 3, Offset = 101 * G }] };
         var fake = new Fake(state) { Enabled = false, Staged = true, LocationPart = 3 }; var store = new Store();
         var request = new OperationRequest(Operation.Expand, 0, 2, 10 * G, RebuildRecovery: true);
-        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, request, new(true, ""));
+        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, request, new(true));
         Assert.False(result.Succeeded);
         Assert.Empty(fake.Steps);
     }
@@ -325,7 +325,7 @@ public class RecoveryRebuildTests
             R() with { Number = 3, Offset = 101 * G }] };
         var fake = new Fake(state) { LocationPart = 3 }; var store = new Store();
         var request = new OperationRequest(Operation.Expand, 0, 2, 10 * G, RebuildRecovery: true);
-        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, request, new(true, ""));
+        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, request, new(true));
         Assert.True(result.Succeeded, result.Message);
         Assert.Equal(60 * G, fake.State.Partitions.Single(p => p.Letter == 'D').Size);
         Assert.Equal(51 * G, fake.State.Partitions.Single(p => p.Letter == 'D').Offset);
@@ -338,18 +338,18 @@ public class RecoveryRebuildTests
         var fake = new Fake(state) { LocationPart = 3, ProbeState = new(true, HibernationState.None, []) }; var store = new Store();
         var request = new OperationRequest(Operation.Expand, 0, 2, 10 * G, RebuildRecovery: true);
         var runner = new OperationRunner(fake, 'C', fake, recoveryStore: store);
-        Assert.False(runner.Execute(state, request, new(true, "")).Succeeded);
+        Assert.False(runner.Execute(state, request, new(true)).Succeeded);
         Assert.Empty(fake.Steps);
         fake.ProbeState = new(true, HibernationState.Active, []);
-        Assert.False(runner.Execute(state, request, new(true, "", OtherSystemConfirmed: true)).Succeeded);
+        Assert.False(runner.Execute(state, request, new(true, OtherSystemConfirmed: true)).Succeeded);
         Assert.Empty(fake.Steps);
         fake.ProbeState = new(true, HibernationState.None, []);
-        Assert.True(runner.Execute(state, request, new(true, "", OtherSystemConfirmed: true)).Succeeded);
+        Assert.True(runner.Execute(state, request, new(true, OtherSystemConfirmed: true)).Succeeded);
     }
     [Fact] public void FailedReadOnlyScanIsReportedAfterVerifiedWinReRebuild()
     {
         var state = Initial(); var fake = new Fake(state) { BadScan = true }; var store = new Store();
-        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true, "C"));
+        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true));
         Assert.True(result.Succeeded, result.Message);
         Assert.Contains(result.Checks!, x => x.Message.Contains("scan unavailable"));
         Assert.Null(store.Value);
@@ -358,10 +358,10 @@ public class RecoveryRebuildTests
     {
         var state = Initial(); var fake = new Fake(state); var store = new Store();
         var extra = state with { Partitions = [.. state.Partitions, R() with { DiskNumber = 1, Number = 4 }] };
-        Assert.False(new OperationRunner(fake, 'C', recoveryStore: store).Execute(extra, Request(), new(true, "C")).Succeeded);
+        Assert.False(new OperationRunner(fake, 'C', recoveryStore: store).Execute(extra, Request(), new(true)).Succeeded);
         var encrypted = state with { Partitions = state.Partitions.Select(p => p.Letter == 'C' ? p with { IsEncrypted = true } : p).ToArray() };
         fake.State = encrypted;
-        Assert.False(new OperationRunner(fake, 'C', recoveryStore: store).Execute(encrypted, Request(), new(true, "C")).Succeeded);
+        Assert.False(new OperationRunner(fake, 'C', recoveryStore: store).Execute(encrypted, Request(), new(true)).Succeeded);
         Assert.Empty(fake.Steps);
     }
 }

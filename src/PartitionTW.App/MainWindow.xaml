@@ -70,7 +70,6 @@
     <Border Grid.Row="2" Background="White" BorderBrush="#D6DEE7" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,8,0,0">
       <StackPanel>
         <CheckBox Name="BackupBox" Content="我已備份" FontSize="16" Margin="0,0,0,4" Checked="ConfirmChanged" Unchecked="ConfirmChanged"/>
-        <StackPanel Name="SystemConfirmPanel" Visibility="Collapsed" Margin="0,4,0,0"><TextBlock Name="SystemConfirmLabel" FontSize="16" Text="系統槽：請輸入槽名（例如 C）再次確認" TextWrapping="Wrap"/><TextBox Name="SystemConfirmBox" FontSize="16" Width="100" HorizontalAlignment="Left" TextChanged="ConfirmChanged"/></StackPanel>
         <WrapPanel Margin="0,4,0,0">
           <Button Name="ExecuteButton" Content="切出新槽" Click="ExecuteClicked" FontSize="16" MinWidth="120" Padding="12,7" IsEnabled="False"/>
           <Button Name="RepairButton" Click="RepairClicked" FontSize="16" Padding="10,6" Margin="10,0,0,0" Visibility="Collapsed"/>
