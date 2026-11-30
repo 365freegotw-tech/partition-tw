@@ -181,6 +181,11 @@ public static class PartitionRules
         if (after is not null)
         {
             var source = s.Partitions.SingleOrDefault(x => x.DiskNumber == diskNumber && x.Number == after.SourcePartition);
+            if (after.RebuildRecovery && RecoveryRebuild.TryGeometry(s, after, systemDrive, out var rebuild, out _))
+            {
+                parts.RemoveAll(x => x.Offset == rebuild!.RecoveryOffset);
+                parts.Add(new(rebuild!.NewRecoveryOffset, rebuild.NewRecoverySize, "系統／復原", true, false));
+            }
             if (source is not null)
             {
                 var index = parts.FindIndex(x => x.Offset == source.Offset);
@@ -290,8 +295,10 @@ public static class PartitionRules
         var end = checked(p.Offset + p.Size);
         var next = s.Partitions.Where(x => x.DiskNumber == disk.Number && x.Offset >= end).OrderBy(x => x.Offset).FirstOrDefault();
         if (next is not null && next.Offset == end)
-            return new(false, IsWindows(next, systemDrive) || IsProtected(next, systemDrive) ?
-                "右側有系統或復原分割區；未配置空間不相鄰，需要搬移分割區，本工具不支援。" :
+            return new(false, IsRecovery(next) ?
+                "右側是 Windows 復原分割區；符合條件時可重建復原分割區並擴大。" :
+                IsWindows(next, systemDrive) || IsProtected(next, systemDrive) ?
+                "右側有其他受保護分割區；未配置空間不相鄰，本工具不支援。" :
                 $"右側是 {next.Letter?.ToString() ?? "另一個"} 槽。請先備份右側資料槽，再用本程式的「刪除分割區」刪除，然後回來擴大。");
         var adjacent = FreeSpaces(s, disk.Number).SingleOrDefault(x => x.Offset == end)?.Size ?? 0;
         var supported = p.SupportedMax > p.Size ? p.SupportedMax - p.Size : 0;

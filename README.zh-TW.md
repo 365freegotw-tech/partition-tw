@@ -1,6 +1,6 @@
 # PartitionTW 磁區調整
 
-PartitionTW 是 keelungIT 的 Windows 磁區調整工具，提供繁體中文與英文介面。採 MIT 授權，Copyright © 2026 keelungIT。
+PartitionTW 是 keelungIT 的 Windows 磁區調整工具，能越過修復磁碟分割合併空間到 C 槽，提供繁體中文與英文介面。採 MIT 授權，Copyright © 2026 keelungIT。
 
 ## 下載
 
@@ -8,17 +8,18 @@ PartitionTW 是 keelungIT 的 Windows 磁區調整工具，提供繁體中文與
 
 ## 功能
 
+- 越過單一標準 Windows 修復磁碟分割，將空間合併到 C 槽。確認後，程式會自動停用 WinRE、擴大 C 槽、在右側重建修復磁碟分割，再啟用 WinRE；C 槽資料與起點位置不變。中途中斷可重新開啟 PartitionTW 續做。
 - 從符合條件的 NTFS 槽壓縮空間建立 NTFS 或 exFAT 新槽，也能在既有未配置空間建立。可選大小、標籤及可用槽名。
-- 將符合條件的 NTFS 槽向右擴大至緊鄰的未配置空間；調整大小時起始 Offset 不變。
+- 將符合條件的 NTFS 槽向右擴大至緊鄰的未配置空間；目標槽與未配置空間之間有符合條件的修復磁碟分割時，也可使用引導重建流程。
 - 經明確確認後刪除或格式化符合條件的資料槽；受保護分割區與目前 Windows 系統槽不可刪除或格式化。
 - 執行前預覽配置、勾選「我已備份」；操作系統槽還需輸入槽名。每步寫入後都讀回狀態。
 - 適用操作後執行唯讀磁碟檢查；需要修復時依語系顯示結果，必須由使用者另按「修復」。可匯出的 operations.log 保留 Windows 原始結果供除錯。
 
 ## 系統需求與限制
 
-只支援 Windows 10／11 x64，需系統管理員權限。不支援動態磁碟、Storage Spaces、RAID、BitLocker 已啟用或狀態不明、dirty bit 已設定的槽，以及非 NTFS 槽的大小調整。PartitionTW 不會搬移分割區，因此不能跨過其他分割區擴大到未配置空間；也不會轉換 MBR 為 GPT 或修改開機選單。EFI、MSR、復原、系統保留、隱藏與 OEM 分割區不可修改。筆電須接上電源。
+只支援 Windows 10／11 x64，需系統管理員權限。不支援動態磁碟、Storage Spaces、RAID、BitLocker 已啟用或狀態不明、dirty bit 已設定的槽，以及非 NTFS 槽的大小調整。PartitionTW 不會搬移資料槽。修復磁碟分割重建只適用於目前 Windows 的單一標準 WinRE；OEM 工具、多個修復磁碟分割、找不到 winre.wim 或系統槽暫存空間不足都會擋下。若要保留右側資料槽並同時越過它合併空間到 C 槽，需搬移該資料槽，預計下一版提供。程式不會轉換 MBR 為 GPT 或修改開機選單。EFI、MSR、系統保留、隱藏與 OEM 分割區仍受保護。修復磁碟分割不能單獨刪除或格式化，只有引導重建流程可處理。筆電須接上電源。
 
-刪除與格式化會永久清除所選分割區的資料。操作前請備份重要檔案。可先用免費的 [DiskCheck TW 微軟 Store 版](https://apps.microsoft.com/detail/9mwcnh334443) 或[官方網站](https://keelungit.com/diskcheck-tw/)檢查硬碟健康。若操作中斷，先確認 Windows 目前的磁碟配置再決定後續步驟。
+刪除與格式化會永久清除所選分割區的資料。操作前請備份重要檔案。可先用免費的 [DiskCheck TW 微軟 Store 版](https://apps.microsoft.com/detail/9mwcnh334443) 或[官方網站](https://keelungit.com/diskcheck-tw/)檢查硬碟健康。若修復磁碟分割重建中斷，先確認 Windows 目前的磁碟配置，再重新開啟 PartitionTW 續做。
 
 ## 原始碼與問題回報
 

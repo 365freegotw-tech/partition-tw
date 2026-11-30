@@ -1,4 +1,4 @@
-﻿param([ValidateSet('worker','read-disks','read-disk','read-partitions','read-safety','read-volume','read-limits','read-letters','letter-free','resize','create','format','label','letter','delete','scan','schedule','repair')][string]$Action,
+﻿param([ValidateSet('worker','read-disks','read-disk','read-partitions','read-safety','read-volume','read-limits','read-letters','letter-free','resize','create','format','label','letter','delete','scan','schedule','repair','recovery-info','winre-size','recovery-standard','recovery-disable','recovery-stage','recovery-enable','recovery-delete','recovery-create','recovery-prepare','recovery-register')][string]$Action,
       [string]$DiskNumber, [string]$PartitionNumber, [string]$Value, [string]$Extra)
 $ErrorActionPreference = 'Stop'
 function Invoke-Observed([string]$Name, [scriptblock]$Body) {
@@ -8,6 +8,25 @@ function Invoke-Observed([string]$Name, [scriptblock]$Body) {
   try { & $Body }
   catch { $result = 'failed'; throw }
   finally { [Console]::Error.WriteLine("CMDLET END $Name elapsed_ms=$($watch.ElapsedMilliseconds) result=$result") }
+}
+function Invoke-TemporaryPartitionPath([int]$Disk, [int]$Partition, [scriptblock]$Body) {
+  $p = Get-Partition -DiskNumber $Disk -PartitionNumber $Partition -ErrorAction Stop
+  if (([string]$p.DriveLetter).Trim([char]0, ' ') -match '^[A-Za-z]$') { throw 'Recovery partition unexpectedly has a drive letter' }
+  $parent = Join-Path $env:ProgramData 'PartitionTW'
+  New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop | Out-Null
+  $mount = Join-Path $parent "RecoveryMount-$Disk-$Partition"
+  New-Item -ItemType Directory -Path $mount -Force -ErrorAction Stop | Out-Null
+  $access = "$mount\"
+  $attached = @($p.AccessPaths | Where-Object { $_.TrimEnd([char]92) -eq $mount }).Count -gt 0
+  if (-not $attached) {
+    if (@(Get-ChildItem -LiteralPath $mount -Force -ErrorAction Stop).Count -gt 0) { throw 'Recovery mount directory is occupied' }
+    Add-PartitionAccessPath -DiskNumber $Disk -PartitionNumber $Partition -AccessPath $access -ErrorAction Stop | Out-Null
+  }
+  try { & $Body $access }
+  finally {
+    Remove-PartitionAccessPath -DiskNumber $Disk -PartitionNumber $Partition -AccessPath $access -ErrorAction Stop | Out-Null
+    Remove-Item -LiteralPath $mount -Force -ErrorAction SilentlyContinue
+  }
 }
 function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$PartitionNumber, [string]$Value, [string]$Extra) {
   switch ($Action) {
@@ -75,8 +94,10 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
       $p = Invoke-Observed 'Get-Partition' { Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop }
       $letter = ([string]$p.DriveLetter).Trim([char]0, ' ').ToUpperInvariant()
       $v = $null
+      $isRecovery = ([string]$p.GptType).Trim('{}') -eq 'de94bba4-06d1-4d40-a16a-bfd50179d6ac' -or [int]$p.MbrType -eq 39
       try { $v = Invoke-Observed 'Get-Volume' { $p | Get-Volume -ErrorAction Stop } }
-      catch { if ($letter -match '^[A-Z]$') { throw } }
+      catch { if ($isRecovery -or $letter -match '^[A-Z]$') { throw } }
+      if ($null -eq $v -and ($isRecovery -or $letter -match '^[A-Z]$')) { throw 'Windows 未回傳分割區的卷資訊' }
       $otherWindows = if ($letter -match '^[A-Z]$') { Invoke-Observed 'Test-Path Windows' { Test-Path -LiteralPath "${letter}:\Windows\System32\config\SYSTEM" -PathType Leaf } } else { $false }
       @{ FileSystem = [string]$v.FileSystem; Label = [string]$v.FileSystemLabel; FreeBytes = [UInt64]$v.SizeRemaining; OtherWindows = [bool]$otherWindows } | ConvertTo-Json -Compress
     }
@@ -105,6 +126,129 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
     }
     'letter' { Add-PartitionAccessPath -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -AccessPath "$Value`:" -ErrorAction Stop | Out-Null }
     'delete' { & (Join-Path $PSScriptRoot 'DeleteService.ps1') -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) }
+    'recovery-info' {
+      $result = & reagentc.exe /info 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw $result }
+      $result.Trim()
+    }
+    'winre-size' {
+      if ([string]::IsNullOrWhiteSpace($Value)) {
+        $path = Join-Path $env:SystemRoot 'System32\Recovery\winre.wim'
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($item.PSIsContainer) { throw 'winre.wim is missing' }
+        [string][UInt64]$item.Length
+      } else {
+        $location = [regex]::Match($Value, 'harddisk([0-9]+)\\partition([0-9]+)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if (-not $location.Success) { throw 'WinRE location cannot be mapped to a partition' }
+        Invoke-TemporaryPartitionPath ([int]$location.Groups[1].Value) ([int]$location.Groups[2].Value) {
+          param($root)
+          $item = Get-Item -LiteralPath (Join-Path $root 'Recovery\WindowsRE\winre.wim') -Force -ErrorAction Stop
+          if ($item.PSIsContainer) { throw 'winre.wim is missing' }
+          [string][UInt64]$item.Length
+        }
+      }
+    }
+    'recovery-standard' {
+      Invoke-TemporaryPartitionPath ([int]$DiskNumber) ([int]$PartitionNumber) {
+        param($root)
+        $allowedRoot = @('Recovery', 'System Volume Information', '$RECYCLE.BIN')
+        $allowedImage = @('winre.wim', 'ReAgent.xml', 'boot.sdi', 'SrSettings.ini')
+        $ok = @((Get-ChildItem -LiteralPath $root -Force -ErrorAction Stop | Where-Object { $_.Name -notin $allowedRoot })).Count -eq 0
+        $folder = Join-Path $root 'Recovery'
+        if ($ok) { $ok = (Test-Path -LiteralPath (Join-Path $folder 'WindowsRE') -PathType Container) }
+        if ($ok) { $ok = @((Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop | Where-Object { $_.Name -ne 'WindowsRE' })).Count -eq 0 }
+        if ($ok) { $ok = @((Get-ChildItem -LiteralPath (Join-Path $folder 'WindowsRE') -Force -ErrorAction Stop | Where-Object { $_.Name -notin $allowedImage -or $_.PSIsContainer -or ($_.Name -eq 'SrSettings.ini' -and $_.Length -ne 0) })).Count -eq 0 }
+        $ok.ToString().ToLowerInvariant()
+      }
+    }
+    'recovery-disable' {
+      $result = & reagentc.exe /disable 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw $result }
+      $result.Trim()
+    }
+    'recovery-stage' {
+      $staged = Join-Path $env:SystemRoot 'System32\Recovery\winre.wim'
+      if (-not (Test-Path -LiteralPath $staged -PathType Leaf)) {
+        $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
+        if (([string]$p.GptType).Trim('{}') -ne 'de94bba4-06d1-4d40-a16a-bfd50179d6ac' -and [int]$p.MbrType -ne 39) { throw 'Image staging requires the original recovery partition' }
+        Invoke-TemporaryPartitionPath ([int]$DiskNumber) ([int]$PartitionNumber) {
+          param($root)
+          $image = Join-Path $root 'Recovery\WindowsRE\winre.wim'
+          $item = Get-Item -LiteralPath $image -Force -ErrorAction Stop
+          if ($item.PSIsContainer -or $item.Length -eq 0) { throw 'Recovery image is empty' }
+          $temporary = $staged + '.PartitionTW.tmp'
+          try {
+            Copy-Item -LiteralPath $image -Destination $temporary -Force -ErrorAction Stop
+            Move-Item -LiteralPath $temporary -Destination $staged -Force -ErrorAction Stop
+          } finally { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue }
+        }
+      }
+    }
+    'recovery-enable' {
+      $result = & reagentc.exe /enable 2>&1 | Out-String
+      if ($LASTEXITCODE -ne 0) { throw $result }
+      $result.Trim()
+    }
+    'recovery-delete' {
+      $fields = $Value -split ':', 2
+      if ($fields.Length -ne 2) { throw 'Expected recovery geometry is missing' }
+      & (Join-Path $PSScriptRoot 'DeleteService.ps1') -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -RecoveryRebuild -ExpectedOffset ([UInt64]$fields[0]) -ExpectedSize ([UInt64]$fields[1]) -ExpectedIdentity $Extra
+    }
+    'recovery-create' {
+      $new = New-Partition -DiskNumber ([int]$DiskNumber) -Offset ([UInt64]$Value) -Size ([UInt64]$Extra) -ErrorAction Stop
+      [string][int]$new.PartitionNumber
+    }
+    'recovery-prepare' {
+      $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
+      if (([string]$p.DriveLetter).Trim([char]0, ' ') -match '^[A-Za-z]$' -or [UInt64]$p.Size -lt 1GB) { throw 'New recovery geometry is unsafe' }
+      $v = $null
+      try { $v = $p | Get-Volume -ErrorAction Stop } catch { }
+      if ($null -ne $v -and $v.FileSystem -and $v.FileSystem -notin @('NTFS', 'RAW', 'Unknown')) { throw 'New recovery partition has a different file system' }
+      if ($null -eq $v -or $v.FileSystem -ne 'NTFS') { Format-Volume -Partition $p -FileSystem NTFS -NewFileSystemLabel Recovery -Confirm:$false -ErrorAction Stop | Out-Null }
+      elseif ($v.FileSystemLabel -ne 'Recovery') { Set-Volume -InputObject $v -NewFileSystemLabel Recovery -ErrorAction Stop | Out-Null }
+      $d = Get-Disk -Number ([int]$DiskNumber) -ErrorAction Stop
+      $scriptPath = [IO.Path]::GetTempFileName()
+      try {
+        $commands = if ($d.PartitionStyle -eq 'GPT') {
+          @("select disk $DiskNumber", "select partition $PartitionNumber", 'set id=de94bba4-06d1-4d40-a16a-bfd50179d6ac override', 'gpt attributes=0x8000000000000001')
+        } elseif ($d.PartitionStyle -eq 'MBR') {
+          @("select disk $DiskNumber", "select partition $PartitionNumber", 'set id=27 override')
+        } else { throw 'Unsupported partition style' }
+        [IO.File]::WriteAllLines($scriptPath, $commands, [Text.Encoding]::ASCII)
+        $output = & diskpart.exe /s $scriptPath 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw $output }
+      } finally { Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue }
+      $after = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
+      if ($d.PartitionStyle -eq 'GPT') {
+        if (([string]$after.GptType).Trim('{}') -ne 'de94bba4-06d1-4d40-a16a-bfd50179d6ac') { throw 'Recovery GPT type did not apply' }
+        # Non-basic GPT partitions can return null NoDefaultDriveLetter. Verify the actual on-disk attributes.
+        $detailPath = [IO.Path]::GetTempFileName()
+        try {
+          [IO.File]::WriteAllLines($detailPath, @("select disk $DiskNumber", "select partition $PartitionNumber", 'detail partition'), [Text.Encoding]::ASCII)
+          $detail = & diskpart.exe /s $detailPath 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw $detail }
+          $attributes = [regex]::Match($detail, '^[^\r\n:：]*[:：]\s*0x([a-f0-9]{16})\s*$', [Text.RegularExpressions.RegexOptions]'Multiline,IgnoreCase')
+          if (-not $attributes.Success -or $attributes.Groups[1].Value -ne '8000000000000001') { throw 'Recovery GPT attributes could not be verified' }
+        } finally { Remove-Item -LiteralPath $detailPath -Force -ErrorAction SilentlyContinue }
+      }
+      if ($d.PartitionStyle -eq 'MBR' -and [int]$after.MbrType -ne 39) { throw 'Recovery MBR type did not apply' }
+    }
+    'recovery-register' {
+      $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
+      $isRecovery = ([string]$p.GptType).Trim('{}') -eq 'de94bba4-06d1-4d40-a16a-bfd50179d6ac' -or [int]$p.MbrType -eq 39
+      if (-not $isRecovery -or ([string]$p.DriveLetter).Trim([char]0, ' ') -match '^[A-Za-z]$') { throw 'Recovery partition identity changed' }
+      $staged = Join-Path $env:SystemRoot 'System32\Recovery\winre.wim'
+      if (-not (Test-Path -LiteralPath $staged -PathType Leaf)) { throw 'Staged winre.wim is missing' }
+      Invoke-TemporaryPartitionPath ([int]$DiskNumber) ([int]$PartitionNumber) {
+        param($root)
+        $folder = Join-Path $root 'Recovery\WindowsRE'
+        New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        Copy-Item -LiteralPath $staged -Destination (Join-Path $folder 'winre.wim') -Force -ErrorAction Stop
+        $result = & reagentc.exe /setreimage /path $folder 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw $result }
+        $result.Trim()
+      }
+    }
     'scan' {
       $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
       $v = $p | Get-Volume -ErrorAction Stop

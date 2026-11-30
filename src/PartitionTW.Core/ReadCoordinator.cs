@@ -161,7 +161,8 @@ public sealed class ReadCoordinator(IReadProbeSource source, TimeSpan? itemTimeo
                     parts.Add(part);
                     continue;
                 }
-                if (PartitionRules.IsProtected(part))
+                // Recovery volumes have no letter and are protected, but geometry needs their file system.
+                if (PartitionRules.IsProtected(part) && !PartitionRules.IsRecovery(part))
                 {
                     parts.Add(part);
                     continue;
@@ -182,9 +183,9 @@ public sealed class ReadCoordinator(IReadProbeSource source, TimeSpan? itemTimeo
                     }
                 }
                 var (volume, volumeError) = await Query<VolumeDetails>("read-volume", disk.Number, part.Number);
-                if (volume is null)
+                if (volume is null || PartitionRules.IsRecovery(part) && string.IsNullOrWhiteSpace(volume.FileSystem))
                 {
-                    parts.Add(part with { ProbeError = $"卷資訊無法確認：{volumeError}" });
+                    parts.Add(part with { ProbeError = $"卷資訊無法確認：{volumeError ?? "Windows 未回傳檔案系統"}" });
                     continue;
                 }
                 part = part with { FileSystem = volume.FileSystem ?? "", Label = volume.Label ?? "", FreeBytes = volume.FreeBytes, OtherWindows = volume.OtherWindows };

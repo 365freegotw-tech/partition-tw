@@ -5,7 +5,7 @@ namespace PartitionTW.Core;
 public sealed record Confirmation(bool BackedUp, string SystemDriveName, string TargetText = "", bool OtherSystemConfirmed = false);
 public sealed record RunResult(bool Succeeded, string Message, StorageSnapshot Current, IReadOnlyList<ScanResult>? Checks = null, bool Incomplete = false);
 
-public sealed class OperationRunner(IStorageProvider provider, char? systemDrive, IVolumeProbe? probe = null, IPendingCreateStore? pendingStore = null)
+public sealed class OperationRunner(IStorageProvider provider, char? systemDrive, IVolumeProbe? probe = null, IPendingCreateStore? pendingStore = null, IPendingRecoveryStore? recoveryStore = null)
 {
     public static bool CanClose(bool running) => !running;
     private StorageSnapshot ReadTarget(StorageSnapshot previous, int disk, int partition, ulong offset, Action<string>? log)
@@ -176,6 +176,23 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
     public RunResult Execute(StorageSnapshot preview, OperationRequest request, Confirmation confirmation, Action<string>? progress = null)
     {
         var current = provider.Read();
+        if (request.RebuildRecovery)
+        {
+            if (provider is not IRecoveryProvider recovery || recoveryStore is null)
+                return new(false, "復原分割區重建服務無法使用。", current);
+            if (LayoutChanges(preview, current).Count > 0)
+                return new(false, "磁碟配置已變更。", current);
+            var recoverySource = current.Partitions.SingleOrDefault(x => x.DiskNumber == request.DiskNumber && x.Number == request.SourcePartition);
+            if (recoverySource?.Letter is char recoveryLetter && probe is not null && !PartitionRules.IsWindows(recoverySource, systemDrive))
+            {
+                var volume = probe.Probe(recoveryLetter);
+                if (volume.Hibernation == HibernationState.Active)
+                    return new(false, "這個槽處於休眠或快速啟動狀態，請先進入該系統完整關機或停用快速啟動。", current);
+                if (volume.OtherWindows && !confirmation.OtherSystemConfirmed)
+                    return new(false, "請先閱讀並確認其他 Windows 系統提示。", current);
+            }
+            return new RecoveryRebuildRunner(provider, recovery, recoveryStore, systemDrive, probe).Start(current, request, confirmation, progress);
+        }
         var scans = new List<ScanResult>();
         static bool Known(StorageSnapshot state, int disk, int partition) =>
             state.Disks.SingleOrDefault(x => x.Number == disk) is { ProbeError: null } &&

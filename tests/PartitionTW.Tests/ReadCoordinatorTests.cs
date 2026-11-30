@@ -33,6 +33,53 @@ public class ReadCoordinatorTests
             return JsonSerializer.Serialize(value, StorageJson.Options);
         }
     }
+    private sealed class HiddenRecoverySource(bool mbr, string? failure = null, bool empty = false) : IReadProbeSource
+    {
+        private readonly FakeSource inner = new(false, unlettered: true);
+        public ConcurrentBag<string> Calls => inner.Calls;
+        public async Task<string> QueryAsync(string action, int disk, int partition, CancellationToken token)
+        {
+            var json = await inner.QueryAsync(action, disk, partition, token);
+            if (action == "read-partitions")
+            {
+                var parts = StorageJson.Deserialize<PartitionInfo[]>(json);
+                parts[2] = parts[2] with { IsHidden = true, GptType = mbr ? "" : "{de94bba4-06d1-4d40-a16a-bfd50179d6ac}", MbrType = mbr ? 39 : 0 };
+                return JsonSerializer.Serialize(parts, StorageJson.Options);
+            }
+            if (action == "read-volume" && partition == 3)
+            {
+                if (failure is not null) throw new InvalidOperationException(failure);
+                if (empty) return JsonSerializer.Serialize(new VolumeDetails("", "", 0, false));
+            }
+            return json;
+        }
+    }
+
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task HiddenGptAndMbrRecoveryReadsVolumeWithoutLetterSafetyOrLimits(bool mbr)
+    {
+        var source = new HiddenRecoverySource(mbr);
+        var snapshot = await new ReadCoordinator(source).ReadAsync();
+        var recovery = Assert.Single(snapshot.Partitions, PartitionRules.IsRecovery);
+        Assert.True(recovery.IsHidden);
+        Assert.Null(recovery.Letter);
+        Assert.Equal("NTFS", recovery.FileSystem);
+        Assert.Null(recovery.ProbeError);
+        Assert.Contains("read-volume:3", source.Calls);
+        Assert.DoesNotContain("read-safety:3", source.Calls);
+        Assert.DoesNotContain("read-limits:3", source.Calls);
+    }
+
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task HiddenRecoveryReadFailureOrEmptyFileSystemSetsProbeError(bool empty)
+    {
+        var source = new HiddenRecoverySource(false, empty ? null : "Get-Volume failed", empty);
+        var snapshot = await new ReadCoordinator(source).ReadAsync();
+        var recovery = Assert.Single(snapshot.Partitions, PartitionRules.IsRecovery);
+        Assert.Contains(empty ? "未回傳檔案系統" : "Get-Volume failed", recovery.ProbeError);
+        Assert.False(PartitionRules.CanSelect(recovery, Operation.Delete));
+    }
+
     private sealed class FiveDiskSource : IReadProbeSource
     {
         public async Task<string> QueryAsync(string action, int disk, int partition, CancellationToken cancellationToken)

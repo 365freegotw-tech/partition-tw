@@ -15,6 +15,7 @@ public class RunnerTests
         public bool Ac = true;
         public string? FailAt;
         public bool ReturnOldNumber;
+        public bool RenumberAfterDelete;
         public List<string> Steps = [];
         public int ReadCount;
         public VolumeProbe ProbeState = new(false, HibernationState.None, []);
@@ -71,7 +72,11 @@ public class RunnerTests
         {
             Step("Delete");
             State = State with { Partitions = State.Partitions.Where(p => p.DiskNumber != disk || p.Number != partition)
-                .Select(p => PostDeleteSupportedMax.HasValue && p.DiskNumber == disk ? p with { SupportedMax = PostDeleteSupportedMax.Value } : p).ToArray() };
+                .Select(p => p.DiskNumber == disk ? p with
+                {
+                    Number = RenumberAfterDelete && p.Number > partition ? p.Number - 1 : p.Number,
+                    SupportedMax = PostDeleteSupportedMax ?? p.SupportedMax
+                } : p).ToArray() };
         }
         public ScanResult Scan(int disk, int partition)
         {
@@ -290,6 +295,32 @@ public class RunnerTests
         Assert.Equal(250 * G, deleted.Current.Partitions.Single(p => p.Number == 1).SupportedMax);
         var expanded = Run(fake, deleted.Current, new(Operation.Expand, 0, 1, 40 * G));
         Assert.True(expanded.Succeeded, expanded.Message);
+    }
+    [Fact] public void CThenDThenRecoveryUsesOrdinaryDeleteAndExpand()
+    {
+        var c = Part() with { SupportedMax = 100 * G };
+        var d = Part(2, 101 * G, 40 * G, 'D') with { IsBoot = false };
+        var recovery = Part(3, 141 * G, G, null) with { IsBoot = false, GptType = "de94bba4-06d1-4d40-a16a-bfd50179d6ac" };
+        var initial = Initial(c, d, recovery);
+        var fake = new Fake(initial) { PostDeleteSupportedMax = 141 * G, RenumberAfterDelete = true };
+        var deleted = Run(fake, initial, new(Operation.Delete, 0, 2, 0), new(true, "", "D"));
+        Assert.True(deleted.Succeeded, deleted.Message);
+        var expanded = Run(fake, deleted.Current, new(Operation.Expand, 0, 1, 40 * G));
+        Assert.True(expanded.Succeeded, expanded.Message);
+        Assert.Equal(G, fake.State.Partitions.Single(p => p.Letter == 'C').Offset);
+        Assert.Equal(140 * G, fake.State.Partitions.Single(p => p.Letter == 'C').Size);
+        Assert.Equal(141 * G, fake.State.Partitions.Single(PartitionRules.IsRecovery).Offset);
+    }
+    [Fact] public void SplitFromCPlacesNewDriveAtCTailBeforeRecovery()
+    {
+        var recovery = Part(2, 101 * G, G, null) with { IsBoot = false, GptType = "de94bba4-06d1-4d40-a16a-bfd50179d6ac" };
+        var initial = Initial(Part(), recovery);
+        var fake = new Fake(initial);
+        var result = Run(fake, initial, Create(letter: 'E'));
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal((0, 91 * G, 10 * G), fake.CreatedGeometry);
+        Assert.Equal(91 * G, fake.State.Partitions.Single(p => p.Letter == 'C').Offset + fake.State.Partitions.Single(p => p.Letter == 'C').Size);
+        Assert.Equal(101 * G, fake.State.Partitions.Single(PartitionRules.IsRecovery).Offset);
     }
     [Theory][InlineData(Operation.Delete)][InlineData(Operation.Format)]
     public void DestructiveActionsNeedBackupAndTypedTarget(Operation kind)

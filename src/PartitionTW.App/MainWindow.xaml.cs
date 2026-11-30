@@ -13,6 +13,7 @@ public partial class MainWindow : Window
 {
     private readonly WindowsStorageProvider _provider = new();
     private readonly PendingCreateFile _pendingStore = new();
+    private readonly PendingRecoveryFile _recoveryStore = new();
     private StorageSnapshot? _snapshot;
     private OperationRequest? _preview;
     private PartitionInfo? _rightToDelete;
@@ -57,7 +58,16 @@ public partial class MainWindow : Window
     private PendingCreate? ShowPending()
     {
         var pending = _pendingStore.Load();
-        PendingPanel.Visibility = pending is null ? Visibility.Collapsed : Visibility.Visible;
+        var recovery = _recoveryStore.Load();
+        PendingPanel.Visibility = pending is null && recovery is null ? Visibility.Collapsed : Visibility.Visible;
+        if (recovery is not null)
+        {
+            PendingText.Text = L.F("復原分割區重建停在 {0}。WinRE 可能暫存在 C 槽；可繼續重建，或先重新啟用復原環境。", recovery.Stage) +
+                (recovery.Failure is null ? "" : "\n" + L.T(recovery.Failure));
+            ResumeButton.Content = L.T("繼續重建復原分割區");
+            RestoreButton.Content = L.T("重新啟用復原環境");
+            SetStatus("有未完成操作；請先處理上方的選項。");
+        }
         if (pending is not null)
         {
             var letter = pending.SourceLetter?.ToString() ?? $"#{pending.Request.SourcePartition}";
@@ -70,7 +80,7 @@ public partial class MainWindow : Window
                 letter, pending.Request.Bytes / (double)PartitionRules.GiB);
             SetStatus("有未完成操作；請先處理上方的選項。");
         }
-        PreviewButton.IsEnabled = TargetBox.IsEnabled = pending is null && _snapshot is not null && !_reading && !_running;
+        PreviewButton.IsEnabled = TargetBox.IsEnabled = pending is null && recovery is null && _snapshot is not null && !_reading && !_running;
         UpdateExecute();
         return pending;
     }
@@ -207,7 +217,12 @@ public partial class MainWindow : Window
         var req = new OperationRequest(ActionMode(), t.Disk, t.Partition, ActionMode() is Operation.Delete or Operation.Format ? 0 : PartitionRules.MiB, t.Offset,
             FsBox.SelectedIndex == 1 ? FileSystemKind.ExFat : FileSystemKind.Ntfs, VolumeBox.Text ?? "", LetterBox.SelectedItem is char c ? c : null);
         var result = PartitionRules.Check(_snapshot, req, SystemDrive());
-        LimitText.Text = req.Kind is Operation.Delete or Operation.Format ? L.T(result.Reason) : result.Allowed || result.MaxBytes > 0 ? $"{L.T("可用上限")}: {result.MaxBytes / (double)PartitionRules.GiB:F2} GiB" : L.T(result.Reason);
+        if (req.Kind == Operation.Expand && !result.Allowed && result.Reason.StartsWith("右側是 Windows 復原分割區"))
+        {
+            var allowed = RecoveryRebuild.TryGeometry(_snapshot, req, SystemDrive(), out _, out var reason, out var max);
+            LimitText.Text = allowed || max > 0 ? $"{L.T("可用上限")}: {max / (decimal)PartitionRules.GiB:0.##########} GiB（{max / PartitionRules.MiB} MiB）" : L.T(reason);
+        }
+        else LimitText.Text = req.Kind is Operation.Delete or Operation.Format ? L.T(result.Reason) : result.Allowed || result.MaxBytes > 0 ? $"{L.T("可用上限")}: {result.MaxBytes / (double)PartitionRules.GiB:F2} GiB" : L.T(result.Reason);
     }
     private static char? SystemDrive() => Environment.GetEnvironmentVariable("SystemDrive") is { Length: > 0 } s ? s[0] : null;
     private Operation ActionMode() => CreateRadio.IsChecked == true ? Operation.Create : ExpandRadio.IsChecked == true ? Operation.Expand : DeleteRadio.IsChecked == true ? Operation.Delete : Operation.Format;
@@ -241,7 +256,7 @@ public partial class MainWindow : Window
         var source = _preview is null ? null : _snapshot?.Partitions.SingleOrDefault(x => x.DiskNumber == _preview.DiskNumber && x.Number == _preview.SourcePartition);
         var system = source is not null && PartitionRules.IsWindows(source, SystemDrive());
         ExecuteButton.IsEnabled = !_running && _preview is not null && BackupBox.IsChecked == true &&
-            _pendingStore.Load() is null &&
+            _pendingStore.Load() is null && _recoveryStore.Load() is null &&
             (!system || string.Equals(SystemConfirmBox.Text.Trim(), source!.Letter?.ToString(), StringComparison.OrdinalIgnoreCase));
     }
     private void PreviewClicked(object sender, RoutedEventArgs e)
@@ -254,14 +269,17 @@ public partial class MainWindow : Window
         var req = new OperationRequest(mode, t.Disk, t.Partition, mode is Operation.Delete or Operation.Format ? 0 : (ulong)(sizeGiB * PartitionRules.GiB), t.Offset,
             FsBox.SelectedIndex == 1 ? FileSystemKind.ExFat : FileSystemKind.Ntfs, VolumeBox.Text ?? "", LetterBox.SelectedItem is char c ? c : null);
         var result = PartitionRules.Check(_snapshot, req, SystemDrive());
-        AdviceText.Text = L.T(result.Reason);
+        var recoveryReason = result.Reason;
+        var rebuild = mode == Operation.Expand && !result.Allowed && result.Reason.StartsWith("右側是 Windows 復原分割區") &&
+            RecoveryRebuild.TryGeometry(_snapshot, req, SystemDrive(), out _, out recoveryReason);
+        AdviceText.Text = rebuild ? L.T("將暫時停用並重建 Windows 復原分割區，然後擴大目標槽。") : L.T(recoveryReason);
         if (mode == Operation.Expand && !result.Allowed && result.Reason.StartsWith("右側是 ")) ShowRightPartitionOptions(t);
-        if (!result.Allowed) { SetStatus(result.Reason); return; }
-        _preview = mode == Operation.Create && t.Partition == 0 ? req with { Offset = result.TargetOffset } : req;
+        if (!result.Allowed && !rebuild) { SetStatus(recoveryReason); return; }
+        _preview = mode == Operation.Create && t.Partition == 0 ? req with { Offset = result.TargetOffset } : req with { RebuildRecovery = rebuild };
         DrawBar(BeforeBar, _snapshot, t.Disk, null, false); DrawBar(AfterBar, _snapshot, t.Disk, _preview, true);
         var source = _snapshot.Partitions.SingleOrDefault(x => x.DiskNumber == t.Disk && x.Number == t.Partition);
         SystemConfirmPanel.Visibility = source is not null && PartitionRules.IsWindows(source, SystemDrive()) ? Visibility.Visible : Visibility.Collapsed;
-        ExecuteButton.Content = PartitionRules.ActionButtonText(mode, _preview, source, L.T);
+        ExecuteButton.Content = rebuild ? L.T("重建復原分割區並擴大") : PartitionRules.ActionButtonText(mode, _preview, source, L.T);
         ExecuteButton.Width = double.NaN;
         SetStatus("請先備份，核對調整前後配置，再確認執行。"); UpdateExecute();
     }
@@ -331,8 +349,48 @@ public partial class MainWindow : Window
         if (_rightToDelete is null || _running) return;
         await Perform(new(Operation.Delete, _rightToDelete.DiskNumber, _rightToDelete.Number, 0));
     }
-    private async void ResumeClicked(object sender, RoutedEventArgs e) => await RecoverPending(false);
-    private async void RestoreClicked(object sender, RoutedEventArgs e) => await RecoverPending(true);
+    private async void ResumeClicked(object sender, RoutedEventArgs e)
+    {
+        if (_recoveryStore.Load() is not null) await RecoverRecovery(false);
+        else await RecoverPending(false);
+    }
+    private async void RestoreClicked(object sender, RoutedEventArgs e)
+    {
+        if (_recoveryStore.Load() is not null) await RecoverRecovery(true);
+        else await RecoverPending(true);
+    }
+    private async Task RecoverRecovery(bool enableOnly)
+    {
+        var pending = _recoveryStore.Load();
+        if (pending is null || _running || _reading) return;
+        var action = L.T(enableOnly ? "重新啟用復原環境" : "繼續重建復原分割區");
+        if (new PromptWindow(this, L.T("系統會重新核對磁碟與 WinRE 狀態。請確認已備份並選擇動作。"), action).ShowDialog() != true) return;
+        _running = true;
+        ResumeButton.IsEnabled = RestoreButton.IsEnabled = RefreshButton.IsEnabled = PreviewButton.IsEnabled = ExecuteButton.IsEnabled = false;
+        RenderAllDisks();
+        Log($"RECOVERY RESUME stage={pending.Stage} enableOnly={enableOnly}");
+        try
+        {
+            var result = await Task.Run(() => new RecoveryRebuildRunner(_provider, _provider, _recoveryStore, SystemDrive(), _provider)
+                .Continue(pending, enableOnly, step => Dispatcher.Invoke(() => { SetStatus(step); Log(step); })));
+            Log($"RECOVERY END success={result.Succeeded} incomplete={result.Incomplete} {result.Message}");
+            if (result.Current.Disks.Count > 0)
+                _snapshot = _snapshot is null ? result.Current : ReplaceDisk(_snapshot, result.Current, pending.Plan.Request.DiskNumber, refreshLetters: false);
+            var refreshError = result.Succeeded ? await RefreshAfterWrite(pending.Plan.Request.DiskNumber) : null;
+            if (_snapshot is not null) { RenderAllDisks(); RebuildTargets(new(pending.Plan.Request.DiskNumber, pending.Plan.Request.SourcePartition, pending.Plan.SourceOffset, "")); }
+            var checks = result.Checks ?? [];
+            foreach (var scan in checks) Log($"SCAN disk={scan.Disk} partition={scan.Partition} issues={scan.HasErrors} {scan.Message}");
+            SetStatus([result.Message, .. checks.Select(L.ScanMessage), .. (refreshError is null ? [] : new[] { refreshError })]);
+            ShowRepairOption(checks);
+        }
+        catch (Exception ex) { Log($"RECOVERY ERROR {ex.Message}"); SetStatus(ex.Message); }
+        finally
+        {
+            _running = false;
+            ResumeButton.IsEnabled = RestoreButton.IsEnabled = RefreshButton.IsEnabled = true;
+            RenderAllDisks(); ShowPending();
+        }
+    }
     private async Task RecoverPending(bool restore)
     {
         var pending = _pendingStore.Load();
@@ -372,8 +430,19 @@ public partial class MainWindow : Window
     }
     private async Task Perform(OperationRequest request)
     {
-        if (_snapshot is null || _running || _pendingStore.Load() is not null) return;
+        if (_snapshot is null || _running || _pendingStore.Load() is not null || _recoveryStore.Load() is not null) return;
         var preview = _snapshot;
+        if (request.RebuildRecovery)
+        {
+            if (!RecoveryRebuild.TryGeometry(preview, request, SystemDrive(), out var plan, out var geometryReason)) { SetStatus(geometryReason); return; }
+            try
+            {
+                SetStatus("正在檢查 Windows 復原環境與 winre.wim…");
+                var preflight = await Task.Run(() => RecoveryRebuild.Preflight(preview, plan!, _provider, SystemDrive(), out _));
+                if (preflight.Length > 0) { SetStatus(preflight); return; }
+            }
+            catch (Exception ex) { SetStatus(ex.Message); return; }
+        }
         var target = preview.Partitions.SingleOrDefault(x => x.DiskNumber == request.DiskNumber && x.Number == request.SourcePartition);
         var probe = target?.Letter is char letter && !PartitionRules.IsWindows(target, SystemDrive()) ? _provider.Probe(letter) : new VolumeProbe(false, HibernationState.None, []);
         var dialog = new ActionDialog(request, target, probe, SystemDrive()) { Owner = this };
@@ -385,7 +454,7 @@ public partial class MainWindow : Window
         try
         {
             var confirmation = dialog.Confirmation;
-            var result = await Task.Run(() => new OperationRunner(_provider, SystemDrive(), _provider, _pendingStore).Execute(preview, request,
+            var result = await Task.Run(() => new OperationRunner(_provider, SystemDrive(), _provider, _pendingStore, _recoveryStore).Execute(preview, request,
                 confirmation, step => Dispatcher.Invoke(() => { SetStatus(step); Log(step); })));
             Log($"END success={result.Succeeded} {result.Message}");
             _snapshot = result.Current;

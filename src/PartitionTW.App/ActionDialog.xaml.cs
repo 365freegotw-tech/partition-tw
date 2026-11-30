@@ -26,19 +26,22 @@ public partial class ActionDialog : Window
         var name = target is null ? L.T("未配置") : $"{target.Letter} {L.T("槽")}{(string.IsNullOrWhiteSpace(target.Label) ? "" : $"（{target.Label}）")}";
         var destructive = request.Kind is Operation.Delete or Operation.Format;
         Headline.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(destructive ? "#8B1E2D" : "#9A3D00"));
-        Headline.Text = request.Kind switch
+        Headline.Text = request.RebuildRecovery ? L.T("會暫時停用 Windows 復原環境、刪除並重建復原分割區，然後擴大目標槽。") : request.Kind switch
         {
             Operation.Delete => L.F("重要：刪除 {0} 後，槽內所有檔案將永久清除，無法恢復或復原。", name),
             Operation.Format => L.F("重要：格式化 {0} 會清除槽內所有檔案，完成後無法恢復或復原。", name),
             _ => L.T("注意：調整分割區大小時，請勿關機、拔電源或中斷程式，否則可能造成資料損毀。")
         };
-        MainCopy.Text = request.Kind switch
+        MainCopy.Text = request.RebuildRecovery ? L.T("C 槽資料不受影響。WinRE 映像會先暫放在 C 槽，完成後移到新復原分割區；若中途失敗，可繼續或先重新啟用復原環境。請確認已備份。") : request.Kind switch
         {
             Operation.Delete => L.T("請先將重要資料備份到其他硬碟或雲端，並確認選的是正確的槽，再按「刪除」。"),
             Operation.Format => L.T("請先備份重要資料，並確認槽名正確，再按「格式化」。"),
             _ => L.T("執行前建議先備份重要資料。")
         };
         Summary.Text = target is null ? "" : L.F("{0} · {1:F1} GiB · 已用 {2:F1} GiB", name, target.Size / (double)PartitionRules.GiB, (target.Size - target.FreeBytes) / (double)PartitionRules.GiB);
+        if (request.RebuildRecovery)
+            Summary.Text += "\n" + L.F("{0} 槽將增加 {1:0.##########} GiB，完成後為 {2:0.##########} GiB。", target?.Letter,
+                request.Bytes / (decimal)PartitionRules.GiB, ((target?.Size ?? 0) + request.Bytes) / (decimal)PartitionRules.GiB);
         Folders.Text = destructive ? L.F("頂層資料夾（前 10 個）：{0}", probe.TopFolders.Count == 0 ? L.T("無") : string.Join("、", probe.TopFolders)) : "";
         OtherSystem.Text = probe.OtherWindows ? destructive
             ? L.F("注意：{0} 裝有另一個 Windows 系統。執行後，該系統將無法再開機，系統內的程式和資料也會一併清除。", name)
@@ -57,7 +60,7 @@ public partial class ActionDialog : Window
             target is not null && PartitionRules.IsWindows(target, systemDrive) ? L.F("請輸入「{0}」確認執行（輸入不符無法執行）。", target.Letter) : "";
         TypedTarget.Visibility = string.IsNullOrEmpty(TypeInstruction.Text) ? Visibility.Collapsed : Visibility.Visible;
         CancelButton.Content = L.T("取消");
-        ActionButton.Content = request.Kind switch
+        ActionButton.Content = request.RebuildRecovery ? L.T("重建復原分割區並擴大") : request.Kind switch
         {
             Operation.Delete => L.F("刪除 {0} 槽", target?.Letter),
             Operation.Format => L.F("格式化 {0} 槽", target?.Letter),

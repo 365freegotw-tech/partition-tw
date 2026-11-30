@@ -122,7 +122,7 @@ public sealed record StorageSnapshot(IReadOnlyList<DiskInfo> Disks, IReadOnlyLis
 }
 // SourcePartition = 0 means create directly in the free interval beginning at Offset.
 public sealed record OperationRequest(Operation Kind, int DiskNumber, int SourcePartition, ulong Bytes,
-    ulong Offset = 0, FileSystemKind FileSystem = FileSystemKind.Ntfs, string Label = "", char? Letter = null);
+    ulong Offset = 0, FileSystemKind FileSystem = FileSystemKind.Ntfs, string Label = "", char? Letter = null, bool RebuildRecovery = false);
 public sealed record Validation(bool Allowed, string Reason, ulong MaxBytes = 0, ulong TargetOffset = 0);
 public sealed record FreeSpace(int DiskNumber, ulong Offset, ulong Size);
 public sealed record LayoutSegment(ulong Offset, ulong Size, string Name, bool IsProtected, bool IsFree, bool IsContainer = false, bool IsUnreadable = false);

@@ -6,7 +6,7 @@ using PartitionTW.Core;
 
 namespace PartitionTW.App.Storage;
 
-public sealed class WindowsStorageProvider : IStorageProvider, IVolumeProbe, IReadProbeSource, IDisposable
+public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider, IVolumeProbe, IReadProbeSource, IDisposable
 {
     private sealed class WorkerSession(Process process, StringBuilder errors)
     {
@@ -232,6 +232,17 @@ public sealed class WindowsStorageProvider : IStorageProvider, IVolumeProbe, IRe
     public void SetLetter(int disk, int partition, char letter) => Run("letter", disk, partition, char.ToUpperInvariant(letter).ToString());
     public bool IsLetterAvailable(char letter) => bool.Parse(Run("letter-free", value: char.ToUpperInvariant(letter).ToString()));
     public void Delete(int disk, int partition) => Run("delete", disk, partition);
+    public string WinReInfo() => Run("recovery-info");
+    public ulong WinReImageSize(string location) => ulong.Parse(Run("winre-size", value: location), System.Globalization.CultureInfo.InvariantCulture);
+    public bool StandardRecoveryOnly(int disk, int partition) => bool.Parse(Run("recovery-standard", disk, partition));
+    public void DisableWinRe() => Run("recovery-disable");
+    public void StageWinReImage(int disk, int partition) => Run("recovery-stage", disk, partition);
+    public void EnableWinRe() => Run("recovery-enable");
+    public void DeleteRecovery(int disk, int partition, ulong offset, ulong size, string diskIdentity) =>
+        Run("recovery-delete", disk, partition, $"{offset}:{size}", diskIdentity);
+    public int CreateRecovery(int disk, ulong offset, ulong size) => int.Parse(Run("recovery-create", disk, value: offset.ToString(), extra: size.ToString()), System.Globalization.CultureInfo.InvariantCulture);
+    public void PrepareRecovery(int disk, int partition) => Run("recovery-prepare", disk, partition);
+    public void RegisterRecovery(int disk, int partition) => Run("recovery-register", disk, partition);
     public ScanResult Scan(int disk, int partition) => StorageJson.Deserialize<ScanResult>(Run("scan", disk, partition));
     public string Repair(char letter, bool systemDrive) => Run(systemDrive ? "schedule" : "repair", value: char.ToUpperInvariant(letter).ToString());
     public bool IsOnAcPower() => GetSystemPowerStatus(out var status) && status.ACLineStatus == 1;

@@ -39,7 +39,9 @@ public class UiResourceTests
         foreach (var file in Directory.EnumerateFiles(Path.Combine(Root(), "src", "PartitionTW.Core"), "*.cs"))
         {
             foreach (Match match in Regex.Matches(File.ReadAllText(file), "(?<!\\$)\"([^\"\\n]*[\\u4e00-\\u9fff][^\"\\n]*)\""))
-                if (match.Groups[1].Value is not ("另一個" or " 請重新整理並確認目前磁碟狀態；若有新槽已建立，請勿重複執行。"))
+                if (match.Groups[1].Value is not ("另一個" or " 請重新整理並確認目前磁碟狀態；若有新槽已建立，請勿重複執行。") &&
+                    !(Path.GetFileName(file) == "RecoveryRebuild.cs" && (match.Groups[1].Value.StartsWith("(?", StringComparison.Ordinal) ||
+                        new[] { "已啟用", "已启用", "啟用", "启用" }.Contains(match.Groups[1].Value))))
                     Assert.Contains(match.Groups[1].Value, keys);
         }
         Assert.Contains("選擇來源分割區或未配置空間", keys);
@@ -57,6 +59,27 @@ public class UiResourceTests
         Assert.Contains("\"System32\", \"WindowsPowerShell\", \"v1.0\", \"powershell.exe\"", provider);
         Assert.Contains("\"-NoProfile\"", provider);
         Assert.Contains("\"-ExecutionPolicy\", \"Bypass\"", provider);
+    }
+    [Fact] public void PowerShellScriptsHaveUtf8BomForWindowsPowerShell51()
+    {
+        var scripts = Directory.EnumerateFiles(Root(), "*.ps1", SearchOption.AllDirectories)
+            .Where(x => !new[] { "bin", "obj", "publish", ".git" }
+                .Any(folder => x.Contains($"{Path.DirectorySeparatorChar}{folder}{Path.DirectorySeparatorChar}"))).ToArray();
+        Assert.NotEmpty(scripts);
+        foreach (var script in scripts)
+            Assert.True(File.ReadAllBytes(script).AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }),
+                $"Missing UTF-8 BOM: {Path.GetRelativePath(Root(), script)}");
+    }
+    [Fact] public void RecoveryBridgeUsesReusableMountPathAndStrictDeleteGate()
+    {
+        var bridge = Source("src/PartitionTW.App/Storage/StorageBridge.ps1");
+        var deletion = Source("src/PartitionTW.App/Storage/DeleteService.ps1");
+        Assert.Contains(@"'harddisk([0-9]+)\\partition([0-9]+)'", bridge);
+        Assert.Contains("RecoveryMount-", bridge);
+        Assert.Contains("Remove-PartitionAccessPath", bridge);
+        Assert.Contains("-RecoveryRebuild", bridge);
+        Assert.Contains("$info -notmatch", deletion);
+        Assert.Single(Regex.Matches(deletion, "Remove-Partition -DiskNumber").Cast<Match>());
     }
     [Fact] public void EssentialControlsStayOutsideScrollableContent()
     {
@@ -118,7 +141,7 @@ public class UiResourceTests
         Assert.Contains("Message = $result.Trim()", bridge);
         Assert.Contains("checks.Select(L.ScanMessage)", main);
         Assert.Contains("{scan.Message}", main);
-        Assert.Equal(2, Regex.Matches(main, "ShowRepairOption\\(checks\\);").Count);
+        Assert.Equal(3, Regex.Matches(main, "ShowRepairOption\\(checks\\);").Count);
         Assert.Contains("沒有發現錯誤", resources);
         Assert.Contains("Read-only check", resources);
     }

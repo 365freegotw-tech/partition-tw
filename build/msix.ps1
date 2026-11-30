@@ -1,4 +1,4 @@
-# Builds the Microsoft Store (MSIX) package from publish/PartitionTW.
+﻿# Builds the Microsoft Store (MSIX) package from publish/PartitionTW.
 # Run build/publish.sh first.
 param(
   [Parameter(Mandatory = $true)][string]$Version,          # four parts, last must be 0, e.g. 0.1.0.0

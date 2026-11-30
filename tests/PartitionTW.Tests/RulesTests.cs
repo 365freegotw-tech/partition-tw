@@ -210,7 +210,7 @@ public class RulesTests
         Assert.Equal((false, false), PartitionRules.VisibleFields(Operation.Delete));
         Assert.Equal((false, false), PartitionRules.VisibleFields(Operation.Format));
     }
-    [Fact] public void RecoveryBetweenSourceAndFreeBlocks() => Assert.Contains("搬移", PartitionRules.Check(Snap(parts: [Part(), Part(2, 101 * G, G, null) with { GptType = "de94bba4-06d1-4d40-a16a-bfd50179d6ac" }]), Expand(), 'C').Reason);
+    [Fact] public void RecoveryBetweenSourceAndFreeOffersRebuild() => Assert.Contains("重建復原分割區", PartitionRules.Check(Snap(parts: [Part(), Part(2, 101 * G, G, null) with { GptType = "de94bba4-06d1-4d40-a16a-bfd50179d6ac" }]), Expand(), 'C').Reason);
     [Fact] public void RightAdjacentFreeAllowsExpand() => Assert.True(PartitionRules.Check(Snap(), Expand(), 'C').Allowed);
     [Fact] public void ExpansionSupportedMaximumEnforced() => Assert.False(PartitionRules.Check(Snap(parts: [Part() with { SupportedMax = 105 * G }]), Expand(), 'C').Allowed);
     [Fact] public void NonAdjacentFreeBlocks() => Assert.False(PartitionRules.Check(Snap(parts: [Part(), Part(2, 111 * G, 20 * G, 'D')]), Expand(bytes: 20 * G), 'C').Allowed);
