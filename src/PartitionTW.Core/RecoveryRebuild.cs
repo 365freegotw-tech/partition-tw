@@ -93,11 +93,11 @@ public static class RecoveryRebuild
         var intervalEnd = (free.Offset + free.Size) / PartitionRules.MiB * PartitionRules.MiB;
         if (intervalEnd == disk.Size / PartitionRules.MiB * PartitionRules.MiB) intervalEnd -= PartitionRules.MiB;
         if (intervalEnd < reserve || intervalEnd - reserve <= recovery.Offset)
-        { reason = "可用上限：0 GiB；空間不足以保留至少 1 GiB 的復原分割區。"; return false; }
+        { reason = "可用上限：0.0 GiB；空間不足以保留至少 1 GiB 的復原分割區。"; return false; }
         var newOffset = intervalEnd - reserve;
         maxBytes = newOffset - recovery.Offset;
         if (request.Bytes > maxBytes)
-        { reason = $"超過可用上限：{maxBytes / (decimal)PartitionRules.GiB:0.##########} GiB（{maxBytes / PartitionRules.MiB} MiB）；已扣除保留的復原分割區。請輸入此上限或更小的大小。"; return false; }
+        { reason = $"超過可用上限：{maxBytes / (decimal)PartitionRules.GiB:F1} GiB（{maxBytes / (double)PartitionRules.MiB:F1} MiB）；已扣除保留的復原分割區。請輸入此上限或更小的大小。"; return false; }
         plan = new(request with { RebuildRecovery = true }, recovery.Number, recovery.Offset, recovery.Size,
             newOffset, reserve, source.Offset, source.Size, disk.Identity!, windows.DiskNumber, windows.Number);
         reason = "";

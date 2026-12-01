@@ -43,7 +43,7 @@ public class RecoveryRebuildTests
         Assert.False(RecoveryRebuild.TryGeometry(state, Request(8 * G), 'C', out _, out var reason, out var max));
         Assert.Equal(8 * G - 74 * PartitionRules.MiB, max);
         Assert.Contains("可用上限", reason);
-        Assert.Contains("8118 MiB", reason);
+        Assert.Contains("8118.0 MiB", reason);
         Assert.True(RecoveryRebuild.TryGeometry(state, Request(max), 'C', out var plan, out reason), reason);
         Assert.Equal(state.Partitions.Last().Offset, plan!.NewRecoveryOffset + plan.NewRecoverySize);
         Assert.False(RecoveryRebuild.TryGeometry(state, Request(max + PartitionRules.MiB), 'C', out _, out reason));

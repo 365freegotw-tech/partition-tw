@@ -4,6 +4,8 @@ namespace PartitionTW.Core;
 
 public static class PartitionRules
 {
+    public const ulong MinVisibleFreeSpace = 16 * MiB;
+    public static bool IsVisibleFreeSpace(ulong size) => size >= MinVisibleFreeSpace;
     public static bool IsExtended(PartitionInfo p) => p.MbrType is 0x05 or 0x0F or 0x85;
     private static string GptGuid(PartitionInfo p) => (p.GptType ?? "").Trim('{', '}');
     public static bool IsEfi(PartitionInfo p) =>
@@ -29,7 +31,7 @@ public static class PartitionRules
         p.Letter?.ToString() ?? $"#{p.Number}";
     public static string FormatSize(ulong bytes) => bytes >= GiB
         ? $"{bytes / (double)GiB:F1} GiB"
-        : $"{(bytes == 0 ? 0 : Math.Max(1, Math.Round(bytes / (double)MiB, MidpointRounding.AwayFromZero))):F0} MB";
+        : $"{(bytes == 0 ? 0 : Math.Max(1, Math.Round(bytes / (double)MiB, MidpointRounding.AwayFromZero))):F1} MB";
     public static (bool Size, bool NewVolumeFields) VisibleFields(Operation kind) =>
         (kind is Operation.Create or Operation.Expand, kind == Operation.Create);
     public static string DefaultActionText(Operation kind) => kind switch
@@ -145,6 +147,9 @@ public static class PartitionRules
         }
         return result;
     }
+
+    public static IReadOnlyList<TargetChoice> VisibleTargets(StorageSnapshot s, Operation kind, char? systemDrive = null) =>
+        Targets(s, kind, systemDrive).Where(x => !x.IsFree || IsVisibleFreeSpace(x.Size)).ToArray();
 
     public static TargetChoice? PreferredTarget(IReadOnlyList<TargetChoice> targets, int? disk, ulong? offset, bool deleted = false)
     {
@@ -286,7 +291,7 @@ public static class PartitionRules
             var byFree = p.FreeBytes > reserve ? p.FreeBytes - reserve : 0;
             var byApi = p.Size > p.SupportedMin ? p.Size - p.SupportedMin : 0;
             var maxShrink = Math.Min(byFree, byApi) / MiB * MiB;
-            if (r.Bytes > maxShrink) return new(false, $"超過可壓縮上限；原槽至少須保留 {reserve / GiB} GiB 可用空間。", maxShrink);
+            if (r.Bytes > maxShrink) return new(false, $"超過可壓縮上限；原槽至少須保留 {reserve / (double)GiB:F1} GiB 可用空間。", maxShrink);
             var targetOffset = checked(p.Offset + p.Size - r.Bytes);
             if (targetOffset % MiB != 0) return new(false, "新分割區起點無法對齊 1 MiB。");
             return new(true, "", maxShrink, targetOffset);

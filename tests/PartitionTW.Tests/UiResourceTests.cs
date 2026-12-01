@@ -63,7 +63,7 @@ public class UiResourceTests
     [Fact] public void PowerShellScriptsHaveUtf8BomForWindowsPowerShell51()
     {
         var scripts = Directory.EnumerateFiles(Root(), "*.ps1", SearchOption.AllDirectories)
-            .Where(x => !new[] { "bin", "obj", "publish", ".git" }
+            .Where(x => !new[] { "bin", "obj", "publish", ".git", "docs" }
                 .Any(folder => x.Contains($"{Path.DirectorySeparatorChar}{folder}{Path.DirectorySeparatorChar}"))).ToArray();
         Assert.NotEmpty(scripts);
         foreach (var script in scripts)

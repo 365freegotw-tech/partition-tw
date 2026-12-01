@@ -2,7 +2,7 @@
 
 PartitionTW is a Windows partition manager by keelungIT. It offers Traditional Chinese and English interfaces. License: MIT. Copyright © 2026 keelungIT.
 
-Current release: **v0.2.2**.
+Current version: **v0.3.0**.
 
 ## Download
 
@@ -12,13 +12,14 @@ Download the **win-x64 portable zip** from [GitHub Releases](https://github.com/
 
 - Shrink an eligible NTFS partition to create an NTFS or exFAT partition, or create one in existing unallocated space. Choose the size, label, and available drive letter.
 - Expand an eligible NTFS partition into unallocated space immediately to its right. When a single standard Windows Recovery partition sits between the target and free space, a guided rebuild can temporarily disable WinRE, recreate its partition at the end of that free interval, and then re-enable WinRE. Resizing keeps the target partition's starting Offset unchanged.
+- To keep D and add the space left by E to C, delete E, open **Merge unallocated space**, choose C and check E’s unallocated area. The app moves D to the right without changing its size or files, rebuilds the standard Windows Recovery partition when needed, and expands C. You can select multiple unallocated areas. After an interruption, run `PartitionTW.App.exe --resume` as administrator.
 - Delete or format an eligible data partition after explicit confirmation. Protected and current Windows partitions cannot be deleted or formatted.
 - Preview the layout before proceeding. Check **I have backed up my data** and review the target and effect in the confirmation dialog. Each write is read back before the next step.
 - Run a read-only volume check after eligible operations. A result needing repair is shown in the selected language; repair requires a separate button press. Exportable operations.log retains the original Windows result for troubleshooting.
 
 ## Requirements and limits
 
-Windows 10/11 x64 and administrator rights are required. Dynamic disks, Storage Spaces, RAID, active or unknown BitLocker status, dirty volumes, and resizing non-NTFS partitions are unsupported. PartitionTW does not move partitions. The recovery rebuild requires a single standard WinRE partition belonging to the running Windows; OEM tools, multiple recovery partitions, missing winre.wim, and insufficient system-drive free space block that option. Other intervening partitions still block expansion. It does not convert MBR to GPT or edit boot entries. EFI, MSR, system-reserved, hidden, and OEM partitions remain protected. Recovery partitions cannot be directly deleted or formatted; the guided rebuild is the sole exception. Connect laptops to AC power.
+Windows 10/11 x64 and administrator rights are required. Dynamic disks, Storage Spaces, RAID, active or unknown BitLocker status, dirty volumes, and resizing non-NTFS partitions are unsupported. The move workflow supports GPT only; MBR remains available for the existing resize operations. The recovery rebuild requires a single standard WinRE partition belonging to the running Windows; OEM tools, multiple recovery partitions, missing winre.wim, and insufficient system-drive free space block that option. It does not convert MBR to GPT or edit boot entries. EFI, MSR, system-reserved, hidden, and OEM partitions remain protected. Recovery partitions cannot be directly deleted or formatted; the guided rebuild is the sole exception. Connect laptops to AC power. 
 
 Deleting or formatting permanently erases the selected partition's data. Back up important files before any change. Consider checking drive health with the free [DiskCheck TW on Microsoft Store](https://apps.microsoft.com/detail/9mwcnh334443) or its [official site](https://keelungit.com/diskcheck-tw/). If an operation is interrupted, inspect the current Windows partition layout before trying again.
 

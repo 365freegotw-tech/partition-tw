@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private readonly WindowsStorageProvider _provider = new();
     private readonly PendingCreateFile _pendingStore = new();
     private readonly PendingRecoveryFile _recoveryStore = new();
+    private readonly PendingMergeFile _mergeStore = new();
     private StorageSnapshot? _snapshot;
     private OperationRequest? _preview;
     private PartitionInfo? _rightToDelete;
@@ -36,7 +37,7 @@ public partial class MainWindow : Window
         Height = Math.Min(830, area.Height);
         Left = area.Left + (area.Width - Width) / 2;
         Top = area.Top + (area.Height - Height) / 2;
-        Loaded += async (_, _) => { ShowIntro(); ShowPending(); await Refresh(); };
+        Loaded += async (_, _) => { ShowIntro(); ShowPending(); if (_mergeStore.Load() is null) await Refresh(); };
     }
     private void SetStatus(params string[] lines)
     {
@@ -59,7 +60,15 @@ public partial class MainWindow : Window
     {
         var pending = _pendingStore.Load();
         var recovery = _recoveryStore.Load();
-        PendingPanel.Visibility = pending is null && recovery is null ? Visibility.Collapsed : Visibility.Visible;
+        var merge = _mergeStore.Load();
+        PendingPanel.Visibility = pending is null && recovery is null && merge is null ? Visibility.Collapsed : Visibility.Visible;
+        RestoreButton.Visibility = merge is null ? Visibility.Visible : Visibility.Collapsed;
+        if (merge is not null)
+        {
+            PendingText.Text = $"合併停在步驟 {merge.StepIndex + 1}/{merge.Plan.Steps.Count}。{merge.Failure} 請先確認已備份，再按繼續。";
+            ResumeButton.Content = "繼續合併";
+            SetStatus("有未完成的合併操作，請先續做。");
+        }
         if (recovery is not null)
         {
             PendingText.Text = L.F("復原分割區重建停在 {0}。WinRE 可能暫存在 C 槽；可繼續重建，或先重新啟用復原環境。", recovery.Stage) +
@@ -73,14 +82,15 @@ public partial class MainWindow : Window
             var letter = pending.SourceLetter?.ToString() ?? $"#{pending.Request.SourcePartition}";
             PendingText.Text = L.F(pending.Stage switch
             {
-                "ShrinkStarted" => "{0} 槽的壓縮結果尚待確認（預定 {1:0.#} GiB）。請先重新驗證，再選擇處理方式。",
-                "Shrunk" => "{0} 槽已壓縮出 {1:0.#} GiB 未配置空間，新槽尚未建立。資料未受影響。重新驗證磁碟狀態後，請選擇繼續建立或把空間併回原槽。",
-                _ => "{0} 槽已壓縮 {1:0.#} GiB，但新槽的完成狀態尚待確認。原槽資料未受影響。請重新驗證後選擇處理方式。"
+                "ShrinkStarted" => "{0} 槽的壓縮結果尚待確認（預定 {1:F1} GiB）。請先重新驗證，再選擇處理方式。",
+                "Shrunk" => "{0} 槽已壓縮出 {1:F1} GiB 未配置空間，新槽尚未建立。資料未受影響。重新驗證磁碟狀態後，請選擇繼續建立或把空間併回原槽。",
+                _ => "{0} 槽已壓縮 {1:F1} GiB，但新槽的完成狀態尚待確認。原槽資料未受影響。請重新驗證後選擇處理方式。"
             },
                 letter, pending.Request.Bytes / (double)PartitionRules.GiB);
             SetStatus("有未完成操作；請先處理上方的選項。");
         }
-        PreviewButton.IsEnabled = TargetBox.IsEnabled = pending is null && recovery is null && _snapshot is not null && !_reading && !_running;
+        PreviewButton.IsEnabled = TargetBox.IsEnabled = pending is null && recovery is null && merge is null && _snapshot is not null && !_reading && !_running;
+        MergeButton.IsEnabled = merge is null && pending is null && recovery is null && _snapshot is not null && !_running && !_reading;
         UpdateExecute();
         return pending;
     }
@@ -193,7 +203,7 @@ public partial class MainWindow : Window
         TargetLabel.Text = L.T(create ? "選擇來源分割區或未配置空間" : ExpandRadio.IsChecked == true ? "選擇要擴大的分割區" : "選擇資料槽");
         TargetBox.Items.Clear();
         if (_snapshot is null) { InvalidatePreview(); return; }
-        var targets = PartitionRules.Targets(_snapshot, mode, SystemDrive());
+        var targets = PartitionRules.VisibleTargets(_snapshot, mode, SystemDrive());
         foreach (var target in targets)
         {
             var item = new ComboBoxItem
@@ -220,9 +230,9 @@ public partial class MainWindow : Window
         if (req.Kind == Operation.Expand && !result.Allowed && result.Reason.StartsWith("右側是 Windows 復原分割區"))
         {
             var allowed = RecoveryRebuild.TryGeometry(_snapshot, req, SystemDrive(), out _, out var reason, out var max);
-            LimitText.Text = allowed || max > 0 ? $"{L.T("可用上限")}: {max / (decimal)PartitionRules.GiB:0.##########} GiB（{max / PartitionRules.MiB} MiB）" : L.T(reason);
+            LimitText.Text = allowed || max > 0 ? $"{L.T("可用上限")}: {max / (decimal)PartitionRules.GiB:F1} GiB" : L.T(reason);
         }
-        else LimitText.Text = req.Kind is Operation.Delete or Operation.Format ? L.T(result.Reason) : result.Allowed || result.MaxBytes > 0 ? $"{L.T("可用上限")}: {result.MaxBytes / (double)PartitionRules.GiB:F2} GiB" : L.T(result.Reason);
+        else LimitText.Text = req.Kind is Operation.Delete or Operation.Format ? L.T(result.Reason) : result.Allowed || result.MaxBytes > 0 ? $"{L.T("可用上限")}: {result.MaxBytes / (double)PartitionRules.GiB:F1} GiB" : L.T(result.Reason);
     }
     private static char? SystemDrive() => Environment.GetEnvironmentVariable("SystemDrive") is { Length: > 0 } s ? s[0] : null;
     private Operation ActionMode() => CreateRadio.IsChecked == true ? Operation.Create : ExpandRadio.IsChecked == true ? Operation.Expand : DeleteRadio.IsChecked == true ? Operation.Delete : Operation.Format;
@@ -253,7 +263,7 @@ public partial class MainWindow : Window
     {
         if (ExecuteButton is null) return;
         ExecuteButton.IsEnabled = !_running && _preview is not null && BackupBox.IsChecked == true &&
-            _pendingStore.Load() is null && _recoveryStore.Load() is null;
+            _pendingStore.Load() is null && _recoveryStore.Load() is null && _mergeStore.Load() is null;
     }
     private void PreviewClicked(object sender, RoutedEventArgs e)
     {
@@ -303,7 +313,7 @@ public partial class MainWindow : Window
         foreach (var placement in PartitionRules.LayoutPositions(s, diskNumber, 780, after ? req : null, SystemDrive()))
         {
             var segment = placement.Segment;
-            if (segment.Size == 0) continue;
+            if (segment.Size == 0 || segment.IsFree && !PartitionRules.IsVisibleFreeSpace(segment.Size)) continue;
             var container = placement.InsideContainer;
             var width = placement.Width;
             var background = segment.IsContainer ? Brushes.Transparent : segment.IsUnreadable ? UnreadableStripeBrush : segment.IsFree ? Brushes.Gray : segment.IsProtected ? Brushes.SlateGray : Brushes.SteelBlue;
@@ -346,8 +356,36 @@ public partial class MainWindow : Window
     }
     private async void ResumeClicked(object sender, RoutedEventArgs e)
     {
-        if (_recoveryStore.Load() is not null) await RecoverRecovery(false);
+        if (_mergeStore.Load() is not null) await ResumeMerge();
+        else if (_recoveryStore.Load() is not null) await RecoverRecovery(false);
         else await RecoverPending(false);
+    }
+    private async Task ResumeMerge()
+    {
+        var pending = _mergeStore.Load();
+        if (pending is null || _running) return;
+        if (new PromptWindow(this, "將核對磁碟識別與已完成區塊後續做。請確認已備份。", "繼續合併").ShowDialog() != true) return;
+        _running = true; ShowPending();
+        try
+        {
+            var result = await Task.Run(() => new MergeRunner(_provider, _provider, new WindowsMergeDevice(), _mergeStore,
+                PendingMergeFile.DirectoryPath, SystemDrive()).Continue(pending, step => Dispatcher.Invoke(() => { SetStatus(step); Log(step); })));
+            SetStatus(result.Message);
+            if (result.Succeeded) _snapshot = result.Current;
+        }
+        catch (Exception ex) { SetStatus(ex.Message); Log($"MERGE RESUME ERROR {ex.Message}"); }
+        finally { _running = false; ShowPending(); RenderAllDisks(); if (_mergeStore.Load() is null) await Refresh(); }
+    }
+    private async void MergeClicked(object sender, RoutedEventArgs e)
+    {
+        if (_snapshot is null || _running || _reading || _mergeStore.Load() is not null) return;
+        new MergeWindow(this, _snapshot, _provider).ShowDialog();
+        await RefreshDiskIfAvailable();
+    }
+    private async Task RefreshDiskIfAvailable()
+    {
+        if (_mergeStore.Load() is null) await Refresh();
+        else ShowPending();
     }
     private async void RestoreClicked(object sender, RoutedEventArgs e)
     {

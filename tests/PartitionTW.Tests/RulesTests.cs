@@ -98,6 +98,15 @@ public class RulesTests
         Assert.Contains("延伸分割區", PartitionRules.Check(s, new(Operation.Create, 4, 0, G, container.Offset + 20 * G, Letter: 'Z'), 'C').Reason);
     }
     [Fact] public void ExistingFreeSpaceCanBePartiallyUsed() => Assert.True(PartitionRules.Check(Snap(), Create(source: 0, bytes: 5 * G, offset: 101 * G), 'C').Allowed);
+
+    [Fact] public void TinyUnallocatedSpaceIsHiddenFromUiButStillExistsForPlanning()
+    {
+        var small = Snap(Disk() with { Size = 101 * G + 8 * PartitionRules.MiB }, Part());
+        Assert.Contains(PartitionRules.FreeSpaces(small, 0), x => x.Size == 8 * PartitionRules.MiB);
+        Assert.DoesNotContain(PartitionRules.VisibleTargets(small, Operation.Create, 'C'), x => x.IsFree && x.Size == 8 * PartitionRules.MiB);
+        Assert.False(PartitionRules.IsVisibleFreeSpace(16 * PartitionRules.MiB - 1));
+        Assert.True(PartitionRules.IsVisibleFreeSpace(16 * PartitionRules.MiB));
+    }
     [Fact] public void DirectCreateAlignsOffsetWithinUnallocatedInterval()
     {
         var freeStart = 101 * G + 512;
@@ -164,25 +173,25 @@ public class RulesTests
             var targets = PartitionRules.Targets(snapshot, mode, 'C');
             Assert.All(targets, t => Assert.False(t.IsSelectable));
 
-            Assert.Equal("磁碟 0 · EFI 系統分割區 · 100 MB · 開機必要，不能操作",
+            Assert.Equal("磁碟 0 · EFI 系統分割區 · 100.0 MB · 開機必要，不能操作",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 1), mode, 'C'));
-            Assert.Equal("Disk 0 · EFI system partition · 100 MB · Required for boot; cannot be modified",
+            Assert.Equal("Disk 0 · EFI system partition · 100.0 MB · Required for boot; cannot be modified",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 1), mode, 'C', En));
-            Assert.Equal("磁碟 0 · MSR 保留分割區 · 16 MB · 開機必要，不能操作",
+            Assert.Equal("磁碟 0 · MSR 保留分割區 · 16.0 MB · 開機必要，不能操作",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 2), mode, 'C'));
-            Assert.Equal("Disk 0 · MSR reserved partition · 16 MB · Required for boot; cannot be modified",
+            Assert.Equal("Disk 0 · MSR reserved partition · 16.0 MB · Required for boot; cannot be modified",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 2), mode, 'C', En));
             Assert.Equal("磁碟 0 · C · 78.8 GiB · 目前系統槽，不能刪除或格式化（可切出新槽或合併）",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 3), mode, 'C'));
             Assert.Equal("Disk 0 · C · 78.8 GiB · Current Windows drive; cannot be deleted or formatted (can be split or expanded)",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 3), mode, 'C', En));
-            Assert.Equal("磁碟 0 · 復原分割區 · 950 MB · 開機必要，不能操作",
+            Assert.Equal("磁碟 0 · 復原分割區 · 950.0 MB · 開機必要，不能操作",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 4), mode, 'C'));
-            Assert.Equal("Disk 0 · Recovery partition · 950 MB · Required for boot; cannot be modified",
+            Assert.Equal("Disk 0 · Recovery partition · 950.0 MB · Required for boot; cannot be modified",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 4), mode, 'C', En));
-            Assert.Equal("磁碟 0 · 系統保留分割區 · 50 MB · 開機必要，不能操作",
+            Assert.Equal("磁碟 0 · 系統保留分割區 · 50.0 MB · 開機必要，不能操作",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 5), mode, 'C'));
-            Assert.Equal("Disk 0 · System Reserved partition · 50 MB · Required for boot; cannot be modified",
+            Assert.Equal("Disk 0 · System Reserved partition · 50.0 MB · Required for boot; cannot be modified",
                 PartitionRules.TargetDisplayText(snapshot, targets.Single(t => t.PartitionNumber == 5), mode, 'C', En));
         }
 

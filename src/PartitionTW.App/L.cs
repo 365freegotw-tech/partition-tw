@@ -4,7 +4,65 @@ internal static class L
     public static bool English { get; set; }
     private static readonly Dictionary<string,string> En = new()
     {
-        ["{0} 槽將增加 {1:0.##########} GiB，完成後為 {2:0.##########} GiB。"]="Drive {0} will grow by {1:0.##########} GiB to {2:0.##########} GiB." ,
+        ["合併未配置空間"]="Merge unallocated space",
+        ["分割區配置已變更。"]="The partition layout changed.",
+        ["磁碟或分割區識別碼無法確認。"]="The disk or partition identity could not be verified.",
+        ["Windows 原始分割表與掃描結果不符。"]="The raw Windows partition table differs from the disk scan.",
+        ["待搬移分割區與 Windows 磁碟布局不符。"]="The partition to move does not match the Windows disk layout.",
+        ["WinRE 不在選取的標準復原分割區，或其中含有其他檔案。"]="WinRE is not on the selected standard recovery partition, or it contains other files.",
+        ["winre.wim 或 C 槽暫存空間不符合重建條件。"]="winre.wim or free space on C does not meet recovery rebuild requirements.",
+        ["未完成紀錄無效，或尚未接上電源。"]="The pending operation is invalid, or AC power is not connected.",
+        ["磁碟識別碼與未完成紀錄不符。"]="The disk identity does not match the pending operation.",
+        ["WinRE 指向其他分割區。"]="WinRE points to another partition.",
+        ["C 槽暫放的 winre.wim 大小不符。"]="The staged winre.wim on C has a different size.",
+        ["原復原分割區含有其他檔案。"]="The original recovery partition contains other files.",
+        ["復原分割區刪除後讀回不符。"]="The recovery partition readback did not confirm deletion.",
+        ["找不到待搬移分割區 GUID。"]="The partition GUID to move was not found.",
+        ["待搬移分割區欄位已變更。"]="A field of the partition to move has changed.",
+        ["搬移目的位置已有其他分割區，已停止。"]="Another partition occupies the destination. Stopped.",
+        ["{0} 槽正在被其他程式使用，請關閉後再試。"]="Drive {0} is in use by another program. Close it and try again.",
+        ["槽正在被其他程式使用，請關閉後再試。"]="is in use by another program. Close it and try again.",
+        ["使用中的程式：{0}"]="Program in use: {0}",
+        ["雜湊不符"]="hash mismatch",
+        [" 分割表未更新，D 槽仍在原位置。"]=" The partition table was not changed; drive D remains at its original position.",
+        ["搬移後屬性讀回不符。"]="Partition attributes did not match after moving.",
+        ["找不到待搬移資料槽代號。"]="The drive letter of the partition to move was not found.",
+        ["待搬移槽的暫時隱藏狀態不符，已停止。"]="The temporary hidden state does not match. Stopped.",
+        ["分割表讀回欄位不符。"]="Partition table fields did not match on readback.",
+        ["搬移後磁碟代號被其他卷佔用。"]="Another volume uses the original drive letter.",
+        ["WinRE 未指向新復原分割區。"]="WinRE does not point to the new recovery partition.",
+        ["目標槽位置或大小已變更。"]="The target offset or size has changed.",
+        ["搬移後分割表欄位不符。"]="Partition table fields changed after moving.",
+        ["搬移後磁碟代號未恢復，請續做。"]="The drive letter was not restored. Resume the operation.",
+        ["唯讀 chkdsk 發現錯誤，請檢查紀錄。"]="Read-only chkdsk found errors. Review the log.",
+        ["合併完成；搬移槽大小與資料已讀回確認。"]="Merge complete; the moved drive's size and data were checked.",
+        ["找不到目標磁碟或分割區。"]="Target disk or partition not found.",
+        ["僅支援狀態正常、可寫入且識別碼已確認的 GPT 基本磁碟。"]="Only healthy, writable GPT basic disks with a verified identity are supported.",
+        ["目標槽必須是狀態正常的 NTFS 槽，且不能啟用 BitLocker。"]="The target must be a healthy NTFS volume without BitLocker.",
+        ["請勾選至少一塊未配置空間，且不要重複選取。"]="Select at least one unallocated area without duplicates.",
+        ["所選空間已變更或未對齊 1 MiB，請重新讀取磁碟。"]="The selected space changed or is not 1 MiB aligned. Refresh the disk.",
+        ["請一併勾選目標槽與最遠所選空間之間的所有未配置空間。"]="Also select every unallocated area between the target and the farthest selected area.",
+        ["中間分割區未對齊 1 MiB，不能安全搬移。"]="An intervening partition is not 1 MiB aligned and cannot be moved safely.",
+        ["只支援緊接在目標槽右側的單一標準 Windows 復原分割區。"]="Only one standard Windows recovery partition immediately after the target is supported.",
+        ["{0} 槽不能搬移：系統、OEM、其他 Windows、BitLocker、分頁檔或磁碟狀態不符合條件。"]="Drive {0} cannot move because of system, OEM, other Windows, BitLocker, page file, or disk status.",
+        ["復原分割區不是可重建的標準 NTFS WinRE 分割區。"]="The recovery partition is not a standard NTFS WinRE partition that can be rebuilt.",
+        ["中間分割區右側沒有足夠的未配置空間。"]="There is insufficient unallocated space after an intervening partition.",
+        ["未配置空間不足，無法保留至少 1 GiB 的復原分割區。"]="Insufficient unallocated space to reserve at least 1 GiB for recovery.",
+        ["搬移日誌格式錯誤。"]="The move journal is malformed.",
+        ["搬移紀錄無法更新，請重新開機後繼續。"]="The move record could not be updated. Restart Windows, then resume the operation.",
+        ["整理復原分割區"]="Prepare recovery partition",
+        ["搬移資料槽"]="Move data drive",
+        ["重建復原分割區"]="Rebuild recovery partition",
+        ["擴大目標槽"]="Expand target drive",
+        ["處理磁碟"]="Process disk",
+        ["搬移範圍、磁碟識別或區塊大小不符。只能將 1 MiB 對齊的分割區向右搬移。"]="Invalid move range, disk identity, or chunk size. Only 1 MiB aligned rightward moves are supported.",
+        ["搬移日誌與目前磁碟或分割區不符，已停止。"]="The move journal does not match the current disk or partition. Stopped.",
+        ["搬移日誌的進度超出範圍。"]="The move journal progress exceeds the range.",
+        ["已完成區塊的雜湊不符，已停止續做。"]="A completed chunk hash differs. Resume stopped.",
+        ["暫存區塊與日誌不符，已停止。"]="The staged chunk differs from the journal. Stopped.",
+        ["暫存區塊雜湊不符，已停止。"]="The staged chunk hash differs. Stopped.",
+        ["寫入後區塊雜湊不符，已停止。"]="A chunk hash differs after writing. Stopped.",
+        ["{0} 槽將增加 {1:F1} GiB，完成後為 {2:F1} GiB。"]="Drive {0} will grow by {1:F1} GiB to {2:F1} GiB." ,
         ["請選擇要擴大的分割區，並輸入正整數 MiB 的大小。"]="Select the partition to expand and enter a positive whole MiB size." ,
         ["找不到磁碟或目標槽，請重新整理。"]="Disk or target drive not found. Refresh and try again." ,
         ["只支援基本 GPT／MBR 磁碟；不支援動態磁碟、Storage Spaces 或 RAID。"]="Only basic GPT/MBR disks are supported. Dynamic disks, Storage Spaces and RAID are unsupported." ,
@@ -20,7 +78,7 @@ internal static class L
         ["復原分割區有磁碟代號；請先確認其用途，不能自動重建。"]="Recovery has a drive letter. Check its purpose before proceeding; automatic rebuild is unavailable." ,
         ["復原分割區起點與大小必須對齊 1 MiB，且大小不能為零。"]="Recovery offset and size must be MiB aligned and the size must be nonzero." ,
         ["無法確認目前 Windows 系統槽；請確認 SystemDrive 與磁碟讀取結果。"]="The current Windows drive could not be identified. Check SystemDrive and the disk read results." ,
-        ["可用上限：0 GiB；空間不足以保留至少 1 GiB 的復原分割區。"]="Maximum: 0 GiB. There is insufficient space to reserve at least 1 GiB for recovery." ,
+        ["可用上限：0.0 GiB；空間不足以保留至少 1 GiB 的復原分割區。"]="Maximum: 0.0 GiB. There is insufficient space to reserve at least 1 GiB for recovery." ,
         ["Windows 未回傳檔案系統"]="Windows did not return a file system" ,
 
         ["PartitionTW 磁區調整"]="PartitionTW Partition Manager", ["重新整理"]="Refresh", ["匯出紀錄"]="Export log", ["官方網站"]="Official website",
@@ -34,9 +92,9 @@ internal static class L
         ["Windows Storage 常駐程序已中斷。"]="The persistent Windows Storage process ended unexpectedly.",
         ["Windows Storage 常駐程序重啟後仍無法回應。"]="The persistent Windows Storage process did not respond after restarting.",
         ["未完成操作"]="Incomplete operation", ["繼續建立新槽"]="Continue creating the partition", ["把空間併回原槽"]="Restore space to the original partition",
-        ["{0} 槽已壓縮出 {1:0.#} GiB 未配置空間，新槽尚未建立。資料未受影響。重新驗證磁碟狀態後，請選擇繼續建立或把空間併回原槽。"]="{0} has been shrunk by {1:0.#} GiB, leaving unallocated space. The new partition has not been created. Your data is unaffected. After checking the disk again, choose whether to continue or restore the space.",
-        ["{0} 槽的壓縮結果尚待確認（預定 {1:0.#} GiB）。請先重新驗證，再選擇處理方式。"]="The shrink result for {0} is unconfirmed (planned: {1:0.#} GiB). Check the disk before choosing how to proceed.",
-        ["{0} 槽已壓縮 {1:0.#} GiB，但新槽的完成狀態尚待確認。原槽資料未受影響。請重新驗證後選擇處理方式。"]="{0} has been shrunk by {1:0.#} GiB, but the new partition's status is unconfirmed. Data on the original partition is unaffected. Check the disk before choosing how to proceed.",
+        ["{0} 槽已壓縮出 {1:F1} GiB 未配置空間，新槽尚未建立。資料未受影響。重新驗證磁碟狀態後，請選擇繼續建立或把空間併回原槽。"]="{0} has been shrunk by {1:F1} GiB, leaving unallocated space. The new partition has not been created. Your data is unaffected. After checking the disk again, choose whether to continue or restore the space.",
+        ["{0} 槽的壓縮結果尚待確認（預定 {1:F1} GiB）。請先重新驗證，再選擇處理方式。"]="The shrink result for {0} is unconfirmed (planned: {1:F1} GiB). Check the disk before choosing how to proceed.",
+        ["{0} 槽已壓縮 {1:F1} GiB，但新槽的完成狀態尚待確認。原槽資料未受影響。請重新驗證後選擇處理方式。"]="{0} has been shrunk by {1:F1} GiB, but the new partition's status is unconfirmed. Data on the original partition is unaffected. Check the disk before choosing how to proceed.",
         ["有未完成操作；請先處理上方的選項。"]="An operation is incomplete. Use the options above.",
         ["系統會重新驗證原槽及未配置空間。請確認已備份，並核對選擇的動作。"]="The app will recheck the original partition and unallocated space. Confirm your backup and the selected action.",
         ["原槽未壓縮；未完成操作紀錄已清除。"]="The original partition was not shrunk; the incomplete record has been cleared.",
@@ -209,6 +267,13 @@ internal static class L
     {
         if (!English) return zh;
         if (En.TryGetValue(zh, out var en)) return en;
+        if (zh.Contains('\n')) return string.Join("\n", zh.Split('\n').Select(T));
+        const string lockSuffix = " 槽正在被其他程式使用，請關閉後再試。";
+        if (zh.Length == lockSuffix.Length + 1 && zh.EndsWith(lockSuffix, StringComparison.Ordinal))
+            return F("{0} 槽正在被其他程式使用，請關閉後再試。", zh[0]);
+        const string processPrefix = "使用中的程式：";
+        if (zh.StartsWith(processPrefix, StringComparison.Ordinal))
+            return F("使用中的程式：{0}", zh[processPrefix.Length..]);
         const string retry = " 請重新整理並確認目前磁碟狀態；若有新槽已建立，請勿重複執行。";
         if (zh.EndsWith(retry, StringComparison.Ordinal)) return T(zh[..^retry.Length]) + " Refresh and inspect the current layout before retrying. Do not repeat a completed creation.";
         if (zh.StartsWith("超過可壓縮上限；")) return "Shrink limit exceeded; leave sufficient free space on the source partition.";

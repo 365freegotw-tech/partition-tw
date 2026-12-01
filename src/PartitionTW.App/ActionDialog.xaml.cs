@@ -37,7 +37,7 @@ public partial class ActionDialog : Window
         };
         Summary.Text = target is null ? "" : L.F("{0} · {1:F1} GiB · 已用 {2:F1} GiB", name, target.Size / (double)PartitionRules.GiB, (target.Size - target.FreeBytes) / (double)PartitionRules.GiB);
         if (request.Kind == Operation.Expand)
-            Summary.Text += "\n" + L.F("{0} 槽將增加 {1:0.##########} GiB，完成後為 {2:0.##########} GiB。", target?.Letter,
+            Summary.Text += "\n" + L.F("{0} 槽將增加 {1:F1} GiB，完成後為 {2:F1} GiB。", target?.Letter,
                 request.Bytes / (decimal)PartitionRules.GiB, ((target?.Size ?? 0) + request.Bytes) / (decimal)PartitionRules.GiB);
         Folders.Text = destructive ? L.F("頂層資料夾（前 10 個）：{0}", probe.TopFolders.Count == 0 ? L.T("無") : string.Join("、", probe.TopFolders)) : "";
         OtherSystem.Text = probe.OtherWindows ? destructive
