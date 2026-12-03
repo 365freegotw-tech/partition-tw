@@ -1,5 +1,7 @@
 # PartitionTW
 
+Official website: [keelungit.com/partition-tw](https://keelungit.com/partition-tw/) (guide, download, FAQ)
+
 PartitionTW is a Windows partition manager by keelungIT. It offers Traditional Chinese and English interfaces. License: MIT. Copyright © 2026 keelungIT.
 
 Current version: **v0.3.0**.

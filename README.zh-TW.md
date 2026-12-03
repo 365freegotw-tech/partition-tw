@@ -1,5 +1,7 @@
 # PartitionTW 磁區調整
 
+官方網站：[keelungit.com/partition-tw](https://keelungit.com/partition-tw/)（使用說明、下載、常見問題）
+
 PartitionTW 是 keelungIT 的 Windows 磁區調整工具，提供繁體中文與英文介面。採 MIT 授權，Copyright © 2026 keelungIT。
 
 目前版本：**v0.3.0**。
