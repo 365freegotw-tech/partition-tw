@@ -54,7 +54,8 @@ public class UiResourceTests
                 .Any(folder => x.Contains($"{Path.DirectorySeparatorChar}{folder}{Path.DirectorySeparatorChar}")));
         var unsupported = new Regex(@"(?i)\[ulong\]|\?\?|\?\s*[^\r\n:]+\s*:|&&|\|\||-Parallel\b|\$PSStyle\b|\bJoin-String\b|ConvertFrom-Json[^\r\n]*(?:-AsHashtable\b|-Depth\b)");
         foreach (var script in scripts)
-            Assert.DoesNotMatch(unsupported, File.ReadAllText(script));
+            // Add-Type C# here-strings use C# operators; validate the PowerShell around them.
+            Assert.DoesNotMatch(unsupported, Regex.Replace(File.ReadAllText(script), @"(?ms)^using System;.*?^'@", ""));
         var provider = Source("src/PartitionTW.App/Storage/WindowsStorageProvider.cs");
         Assert.Contains("\"System32\", \"WindowsPowerShell\", \"v1.0\", \"powershell.exe\"", provider);
         Assert.Contains("\"-NoProfile\"", provider);

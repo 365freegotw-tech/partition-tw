@@ -4,7 +4,9 @@ Official website: [keelungit.com/partition-tw](https://keelungit.com/partition-t
 
 PartitionTW is a Windows partition manager by keelungIT. It offers Traditional Chinese and English interfaces. License: MIT. Copyright © 2026 keelungIT.
 
-Current version: **v0.3.0**.
+Current version: **v0.3.1**.
+
+This version fixes merging on Windows 10 when disabling Windows Recovery removes its old directory. If an operation stops after disabling recovery, the app attempts to enable it again and reports the final state in the result and log. If it remains disabled or its state cannot be confirmed, keep the log and address recovery before continuing. It also fixes access restrictions when rebuilding the recovery partition from the MSIX installation.
 
 ## Download
 
@@ -14,7 +16,7 @@ Download the **win-x64 portable zip** from [GitHub Releases](https://github.com/
 
 - Shrink an eligible NTFS partition to create an NTFS or exFAT partition, or create one in existing unallocated space. Choose the size, label, and available drive letter.
 - Expand an eligible NTFS partition into unallocated space immediately to its right. When a single standard Windows Recovery partition sits between the target and free space, a guided rebuild can temporarily disable WinRE, recreate its partition at the end of that free interval, and then re-enable WinRE. Resizing keeps the target partition's starting Offset unchanged.
-- To keep D and add the space left by E to C, delete E, open **Merge unallocated space**, choose C and check E’s unallocated area. The app moves D to the right without changing its size or files, rebuilds the standard Windows Recovery partition when needed, and expands C. You can select multiple unallocated areas. After an interruption, run `PartitionTW.App.exe --resume` as administrator.
+- To keep D and add the space left by E to C, delete E, open **Merge unallocated space**, choose C and check E’s unallocated area. The app moves D to the right without changing its size or files, rebuilds the standard Windows Recovery partition when needed, and expands C. You can select multiple unallocated areas. After an interruption, reopen the app from Start, confirm your backup and choose **Continue merge**. Use this entry point for the MSIX installation; the portable zip also supports `PartitionTW.App.exe --resume` as administrator.
 - Delete or format an eligible data partition after explicit confirmation. Protected and current Windows partitions cannot be deleted or formatted.
 - Preview the layout before proceeding. Check **I have backed up my data** and review the target and effect in the confirmation dialog. Each write is read back before the next step.
 - Run a read-only volume check after eligible operations. A result needing repair is shown in the selected language; repair requires a separate button press. Exportable operations.log retains the original Windows result for troubleshooting.

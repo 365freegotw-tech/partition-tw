@@ -77,6 +77,8 @@ public sealed class MergeRunner(IStorageProvider storage, IRecoveryProvider reco
     {
         var plan = pending.Plan;
         StorageSnapshot current = new([], []);
+        var hasRecovery = plan.Steps.Any(x => x.Kind == MergeStepKind.DeleteRecovery);
+        var restoreWinRe = hasRecovery && pending.RecoveryImageBytes > 0;
         try
         {
             if (pending.DiskId == Guid.Empty || plan.Steps.Count == 0 || pending.StepIndex < 0 || pending.StepIndex > plan.Steps.Count ||
@@ -111,8 +113,12 @@ public sealed class MergeRunner(IStorageProvider storage, IRecoveryProvider reco
                             if (info.Enabled)
                             {
                                 if (!info.PointsTo(plan.Disk, step.Partition)) throw new InvalidOperationException("WinRE 指向其他分割區。");
+                                restoreWinRe = true;
                                 recovery.DisableWinRe();
                             }
+                            restoreWinRe = true;
+                            if (WinReInfo.Parse(recovery.WinReInfo()).Enabled)
+                                throw new InvalidOperationException("Windows 復原環境仍處於啟用狀態。");
                             recovery.StageWinReImage(plan.Disk, step.Partition);
                             if (recovery.WinReImageSize("") != pending.RecoveryImageBytes)
                                 throw new InvalidOperationException("C 槽暫放的 winre.wim 大小不符。");
@@ -194,7 +200,15 @@ public sealed class MergeRunner(IStorageProvider storage, IRecoveryProvider reco
                         if (created is null || created.Size != step.Size) throw new InvalidOperationException("新復原分割區讀回不符。");
                         var info = WinReInfo.Parse(recovery.WinReInfo());
                         if (info.Enabled && !info.PointsTo(plan.Disk, created.Number))
-                            throw new InvalidOperationException("WinRE 指向其他分割區。");
+                        {
+                            // An earlier abort may have restored WinRE on the Windows volume.
+                            var windows = storage.ReadDisk(plan.Disk).Partitions.SingleOrDefault(x => PartitionRules.IsWindows(x, systemDrive));
+                            if (windows is null || !info.PointsTo(plan.Disk, windows.Number))
+                                throw new InvalidOperationException("WinRE 指向其他分割區。");
+                            recovery.DisableWinRe();
+                            info = WinReInfo.Parse(recovery.WinReInfo());
+                            if (info.Enabled) throw new InvalidOperationException("Windows 復原環境仍處於啟用狀態。");
+                        }
                         if (!info.Enabled)
                         {
                             var observed = storage.ReadDisk(plan.Disk).Partitions.Single(x => x.Offset == step.DestinationOffset);
@@ -237,10 +251,11 @@ public sealed class MergeRunner(IStorageProvider storage, IRecoveryProvider reco
             }).ToArray();
             if (checks.Any(x => x.HasErrors)) throw new InvalidOperationException("唯讀 chkdsk 發現錯誤，請檢查紀錄。");
             store.Clear();
-            return new(true, "合併完成；搬移槽大小與資料已讀回確認。", current, checks);
+            return new(true, "合併完成；搬移槽大小與資料已讀回確認。" + (hasRecovery ? " " + WinReFinalizer.Finish(recovery, false, progress) : ""), current, checks);
         }
         catch (Exception ex)
         {
+            var finalStatus = hasRecovery ? WinReFinalizer.Finish(recovery, restoreWinRe, progress) : "";
             if (pending.StepIndex == 0 && plan.Steps[0].Kind == MergeStepKind.Move &&
                 ex.Message.Contains("槽正在被其他程式使用，請關閉後再試。", StringComparison.Ordinal) &&
                 pending.Moves.All(x => device.ReadLayout(plan.Disk).Partitions.Any(p => p.Id == x.Id && p.Offset == x.Offset)))
@@ -252,9 +267,10 @@ public sealed class MergeRunner(IStorageProvider storage, IRecoveryProvider reco
             if (message.Contains("雜湊不符", StringComparison.Ordinal) &&
                 pending.Moves.All(x => device.ReadLayout(plan.Disk).Partitions.Any(p => p.Id == x.Id && p.Offset == x.Offset)))
                 message += " 分割表未更新，D 槽仍在原位置。";
-            pending = pending with { Failure = ex.Message };
-            store.Save(pending);
-            progress?.Invoke($"合併暫停：{message}");
+            if (finalStatus.Length > 0) message += " " + finalStatus;
+            pending = pending with { Failure = message };
+            try { store.Save(pending); } catch (Exception saveError) { message += " " + saveError.Message; }
+            try { progress?.Invoke($"合併暫停：{message}"); } catch { }
             return new(false, message, current, Incomplete: true);
         }
     }

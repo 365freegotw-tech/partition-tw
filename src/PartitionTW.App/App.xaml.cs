@@ -12,6 +12,19 @@ public partial class App : Application
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var log = Path.Combine(PendingMergeFile.DirectoryPath, "resume.log");
+            var operations = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PartitionTW", "operations.log");
+            var logSync = new object();
+            void Log(string message)
+            {
+                lock (logSync)
+                {
+                    var line = $"{DateTimeOffset.Now:O} {message}{Environment.NewLine}";
+                    Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+                    Directory.CreateDirectory(Path.GetDirectoryName(operations)!);
+                    File.AppendAllText(log, line);
+                    File.AppendAllText(operations, line);
+                }
+            }
             try
             {
                 var pending = new PendingMergeFile();
@@ -20,18 +33,18 @@ public partial class App : Application
                 // context so their synchronous wrappers cannot block the startup dispatcher.
                 var result = Task.Run(() =>
                 {
-                    using var provider = new WindowsStorageProvider();
+                    using var provider = new WindowsStorageProvider { ReadLog = Log };
                     return new MergeRunner(provider, provider, new WindowsMergeDevice(), pending,
                         PendingMergeFile.DirectoryPath, Environment.GetEnvironmentVariable("SystemDrive")?.FirstOrDefault())
-                        .Continue(state, step => File.AppendAllText(log, $"{DateTimeOffset.Now:O} {step}{Environment.NewLine}"));
+                        .Continue(state, Log);
                 }).GetAwaiter().GetResult();
-                File.AppendAllText(log, $"{DateTimeOffset.Now:O} {result.Message}{Environment.NewLine}");
+                Log(result.Message);
                 Shutdown(result.Succeeded ? 0 : 1);
             }
             catch (Exception ex)
             {
                 Directory.CreateDirectory(PendingMergeFile.DirectoryPath);
-                File.AppendAllText(log, $"{DateTimeOffset.Now:O} {ex}{Environment.NewLine}");
+                Log(ex.ToString());
                 Shutdown(1);
             }
             return;

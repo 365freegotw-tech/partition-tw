@@ -210,7 +210,7 @@ public class RecoveryRebuildTests
             Assert.True(result.Incomplete);
             Assert.Equal("Staging", store.Value!.Stage);
             Assert.DoesNotContain("DeleteRecovery", fake.Steps);
-            Assert.False(fake.Enabled);
+            Assert.True(fake.Enabled);
             fake.FailAt = null;
             result = new RecoveryRebuildRunner(fake, fake, store, 'C').Continue(store.Value!, false);
         }
@@ -218,6 +218,24 @@ public class RecoveryRebuildTests
         Assert.True(fake.Staged);
         Assert.True(fake.Steps.IndexOf("StageImage") < fake.Steps.IndexOf("DeleteRecovery"));
         Assert.Null(store.Value);
+    }
+
+    [Fact] public void AbortAfterDisableRestoresEvenWhenFailureCannotBeSaved()
+    {
+        var state = Initial(); var fake = new Fake(state) { FailAt = "DeleteRecovery" };
+        var store = new FailingStore(); var log = new List<string>();
+        var result = new OperationRunner(fake, 'C', recoveryStore: store).Execute(state, Request(), new(true), log.Add);
+        Assert.False(result.Succeeded);
+        Assert.True(fake.Enabled);
+        Assert.Contains("WinRE: Enabled", result.Message);
+        Assert.Contains(log, line => line.Contains("Windows RE status: Enabled"));
+        Assert.Equal(C().Offset, fake.State.Partitions.Single(p => p.Letter == 'C').Offset);
+    }
+    private sealed class FailingStore : IPendingRecoveryStore
+    {
+        public PendingRecovery? Load() => null;
+        public void Save(PendingRecovery pending) { if (pending.Failure is not null) throw new IOException("failure record unavailable"); }
+        public void Clear() { }
     }
 
     [Fact] public void PreviewPlacesNewRecoveryAtEndAndPendingRoundTrips()
@@ -241,7 +259,9 @@ public class RecoveryRebuildTests
         Assert.False(failed.Succeeded);
         Assert.True(failed.Incomplete);
         Assert.NotNull(store.Value);
-        Assert.Equal(failAt, fake.Steps.Last());
+        Assert.Contains(failAt, fake.Steps);
+        Assert.Equal(failAt == "Enable" || failAt == "Disable" ? failAt : "Enable", fake.Steps.Last());
+        Assert.Contains(failAt == "Enable" ? "WinRE: Disabled" : "WinRE: Enabled", failed.Message);
         fake.FailAt = null;
         var resumed = new RecoveryRebuildRunner(fake, fake, store, 'C').Continue(store.Value!, false);
         Assert.True(resumed.Succeeded, resumed.Message);

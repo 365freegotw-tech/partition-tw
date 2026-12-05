@@ -1,6 +1,7 @@
 ﻿param([ValidateSet('worker','read-disks','read-disk','read-partitions','read-safety','read-volume','read-limits','read-letters','letter-free','resize','create','format','label','letter','delete','scan','schedule','repair','recovery-info','winre-size','recovery-standard','recovery-disable','recovery-stage','recovery-enable','recovery-delete','recovery-create','recovery-prepare','recovery-register')][string]$Action,
       [string]$DiskNumber, [string]$PartitionNumber, [string]$Value, [string]$Extra)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'RecoverySafety.ps1')
 function Invoke-Observed([string]$Name, [scriptblock]$Body) {
   $watch = [Diagnostics.Stopwatch]::StartNew()
   $result = 'ok'
@@ -151,13 +152,7 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
     'recovery-standard' {
       Invoke-TemporaryPartitionPath ([int]$DiskNumber) ([int]$PartitionNumber) {
         param($root)
-        $allowedRoot = @('Recovery', 'System Volume Information', '$RECYCLE.BIN')
-        $allowedImage = @('winre.wim', 'ReAgent.xml', 'boot.sdi', 'SrSettings.ini')
-        $ok = @((Get-ChildItem -LiteralPath $root -Force -ErrorAction Stop | Where-Object { $_.Name -notin $allowedRoot })).Count -eq 0
-        $folder = Join-Path $root 'Recovery'
-        if ($ok) { $ok = (Test-Path -LiteralPath (Join-Path $folder 'WindowsRE') -PathType Container) }
-        if ($ok) { $ok = @((Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop | Where-Object { $_.Name -ne 'WindowsRE' })).Count -eq 0 }
-        if ($ok) { $ok = @((Get-ChildItem -LiteralPath (Join-Path $folder 'WindowsRE') -Force -ErrorAction Stop | Where-Object { $_.Name -notin $allowedImage -or $_.PSIsContainer -or ($_.Name -eq 'SrSettings.ini' -and $_.Length -ne 0) })).Count -eq 0 }
+        $ok = Test-StandardRecoveryTree $root
         $ok.ToString().ToLowerInvariant()
       }
     }
@@ -206,32 +201,7 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
       if ($null -ne $v -and $v.FileSystem -and $v.FileSystem -notin @('NTFS', 'RAW', 'Unknown')) { throw 'New recovery partition has a different file system' }
       if ($null -eq $v -or $v.FileSystem -ne 'NTFS') { Format-Volume -Partition $p -FileSystem NTFS -NewFileSystemLabel Recovery -Confirm:$false -ErrorAction Stop | Out-Null }
       elseif ($v.FileSystemLabel -ne 'Recovery') { Set-Volume -InputObject $v -NewFileSystemLabel Recovery -ErrorAction Stop | Out-Null }
-      $d = Get-Disk -Number ([int]$DiskNumber) -ErrorAction Stop
-      $scriptPath = [IO.Path]::GetTempFileName()
-      try {
-        $commands = if ($d.PartitionStyle -eq 'GPT') {
-          @("select disk $DiskNumber", "select partition $PartitionNumber", 'set id=de94bba4-06d1-4d40-a16a-bfd50179d6ac override', 'gpt attributes=0x8000000000000001')
-        } elseif ($d.PartitionStyle -eq 'MBR') {
-          @("select disk $DiskNumber", "select partition $PartitionNumber", 'set id=27 override')
-        } else { throw 'Unsupported partition style' }
-        [IO.File]::WriteAllLines($scriptPath, $commands, [Text.Encoding]::ASCII)
-        $output = & diskpart.exe /s $scriptPath 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw $output }
-      } finally { Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue }
-      $after = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
-      if ($d.PartitionStyle -eq 'GPT') {
-        if (([string]$after.GptType).Trim('{}') -ne 'de94bba4-06d1-4d40-a16a-bfd50179d6ac') { throw 'Recovery GPT type did not apply' }
-        # Non-basic GPT partitions can return null NoDefaultDriveLetter. Verify the actual on-disk attributes.
-        $detailPath = [IO.Path]::GetTempFileName()
-        try {
-          [IO.File]::WriteAllLines($detailPath, @("select disk $DiskNumber", "select partition $PartitionNumber", 'detail partition'), [Text.Encoding]::ASCII)
-          $detail = & diskpart.exe /s $detailPath 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0) { throw $detail }
-          $attributes = [regex]::Match($detail, '^[^\r\n:：]*[:：]\s*0x([a-f0-9]{16})\s*$', [Text.RegularExpressions.RegexOptions]'Multiline,IgnoreCase')
-          if (-not $attributes.Success -or $attributes.Groups[1].Value -ne '8000000000000001') { throw 'Recovery GPT attributes could not be verified' }
-        } finally { Remove-Item -LiteralPath $detailPath -Force -ErrorAction SilentlyContinue }
-      }
-      if ($d.PartitionStyle -eq 'MBR' -and [int]$after.MbrType -ne 39) { throw 'Recovery MBR type did not apply' }
+      Set-RecoveryPartitionMetadata ([int]$DiskNumber) ([int]$PartitionNumber) ([UInt64]$p.Offset) ([UInt64]$p.Size)
     }
     'recovery-register' {
       $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop

@@ -24,6 +24,7 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
         var request = plan.Request;
         StorageSnapshot current = new([], []);
         var scans = new List<ScanResult>();
+        var restoreWinRe = pending.Stage != "Planned";
         void ScanSource(int partition, char? letter)
         {
             try { scans.Add(storage.Scan(request.DiskNumber, partition)); }
@@ -87,15 +88,15 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
                 var after = WinReInfo.Parse(recovery.WinReInfo());
                 if (!after.Enabled) throw new InvalidOperationException("無法重新啟用 Windows 復原環境。");
                 if (old is not null && after.PointsTo(request.DiskNumber, old.Number))
-                { store.Clear(); return new(true, "原復原環境已重新啟用。", current); }
+                { store.Clear(); return new(true, "原復原環境已重新啟用。" + " " + WinReFinalizer.Finish(recovery, false, progress), current); }
                 if (created is not null && source.Size == plan.SourceSize + request.Bytes &&
                     PartitionRules.IsRecovery(created) && after.PointsTo(request.DiskNumber, created.Number))
-                { ScanSource(source.Number, source.Letter); store.Clear(); return new(true, "復原分割區重建與擴大完成。", current, scans); }
-                return new(false, "Windows 復原環境已在 C 槽啟用；分割區重建尚未完成，可稍後繼續。", current, Incomplete: true);
+                { ScanSource(source.Number, source.Letter); store.Clear(); return new(true, "復原分割區重建與擴大完成。" + " " + WinReFinalizer.Finish(recovery, false, progress), current, scans); }
+                return new(false, "Windows 復原環境已在 C 槽啟用；分割區重建尚未完成，可稍後繼續。" + " " + WinReFinalizer.Finish(recovery, false, progress), current, Incomplete: true);
             }
             var info = WinReInfo.Parse(recovery.WinReInfo());
             if (created is not null && PartitionRules.IsRecovery(created) && info.Enabled && info.PointsTo(request.DiskNumber, created.Number))
-            { ScanSource(source.Number, source.Letter); store.Clear(); return new(true, "復原分割區重建與擴大完成。", current, scans); }
+            { ScanSource(source.Number, source.Letter); store.Clear(); return new(true, "復原分割區重建與擴大完成。" + " " + WinReFinalizer.Finish(recovery, false, progress), current, scans); }
             if (info.Enabled)
             {
                 if (info.Location.Length > 0 &&
@@ -103,10 +104,12 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
                     !(created is not null && info.PointsTo(request.DiskNumber, created.Number)) &&
                     !info.PointsTo(plan.WindowsDisk, plan.WindowsPartition))
                     throw new InvalidOperationException("目前 WinRE 指向其他分割區，不能繼續。");
+                restoreWinRe = true;
                 Save("Disabling"); recovery.DisableWinRe();
                 info = WinReInfo.Parse(recovery.WinReInfo());
                 if (info.Enabled) throw new InvalidOperationException("Windows 復原環境仍處於啟用狀態。");
             }
+            restoreWinRe = true;
             // Windows may leave winre.wim on the recovery volume after /disable.
             // Copy it explicitly before the deletion whitelist verifies the staged image.
             if (old is not null)
@@ -170,14 +173,15 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
                 throw new InvalidOperationException("最後磁碟配置讀回不符。");
             ScanSource(source.Number, source.Letter);
             store.Clear();
-            return new(true, "復原分割區重建與擴大完成。", current, scans);
+            return new(true, "復原分割區重建與擴大完成。" + " " + WinReFinalizer.Finish(recovery, false, progress), current, scans);
         }
         catch (Exception ex)
         {
+            var finalStatus = WinReFinalizer.Finish(recovery, restoreWinRe, progress);
             pending = pending with { Failure = ex.Message };
-            store.Save(pending);
-            progress?.Invoke($"RECOVERY STOP stage={pending.Stage} reason={ex.Message} WinRE 可嘗試在 C 槽重新啟用。 ");
-            return new(false, $"復原分割區重建停在 {pending.Stage}：{ex.Message}。可選擇繼續或重新啟用復原環境；WinRE 可能暫存在 C 槽。", current, scans, true);
+            try { store.Save(pending); } catch (Exception saveError) { finalStatus += $"; {saveError.Message}"; }
+            try { progress?.Invoke($"RECOVERY STOP stage={pending.Stage} reason={ex.Message} {finalStatus}"); } catch { }
+            return new(false, $"復原分割區重建停在 {pending.Stage}：{ex.Message}。可選擇繼續或重新啟用復原環境；{finalStatus}。", current, scans, true);
         }
     }
 }

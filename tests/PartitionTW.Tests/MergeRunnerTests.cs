@@ -58,16 +58,45 @@ public class MergeRunnerTests
         public void Delete(int disk, int partition) => throw new NotSupportedException();
         public ScanResult Scan(int disk, int partition) => new(disk, partition, Snapshot.Partitions.Single(x => x.Number == partition).Letter, false, "OK");
         public string Repair(char letter, bool systemDrive) => throw new NotSupportedException();
-        public string WinReInfo() => throw new NotSupportedException();
-        public ulong WinReImageSize(string location) => throw new NotSupportedException();
-        public bool StandardRecoveryOnly(int disk, int partition) => throw new NotSupportedException();
-        public void DisableWinRe() => throw new NotSupportedException();
-        public void StageWinReImage(int disk, int partition) => throw new NotSupportedException();
-        public void EnableWinRe() => throw new NotSupportedException();
-        public void DeleteRecovery(int disk, int partition, ulong offset, ulong size, string identity) => throw new NotSupportedException();
-        public int CreateRecovery(int disk, ulong offset, ulong size) => throw new NotSupportedException();
-        public void PrepareRecovery(int disk, int partition) => throw new NotSupportedException();
-        public void RegisterRecovery(int disk, int partition) => throw new NotSupportedException();
+        public bool WinReEnabled = true;
+        public bool FailStandardAfterDisable;
+        public bool FailPrepare;
+        public bool FailEnable;
+        public int EnableCalls;
+        public int WinRePartition = 2;
+        public int RegisteredPartition = 1;
+        public string WinReInfo() => $"Windows RE status: {(WinReEnabled ? "Enabled" : "Disabled")}\nWindows RE location: " +
+            (WinReEnabled ? $@"\\?\GLOBALROOT\device\harddisk0\partition{WinRePartition}\Recovery\WindowsRE" : "");
+        public ulong WinReImageSize(string location) => PartitionRules.GiB / 2;
+        public bool StandardRecoveryOnly(int disk, int partition) => WinReEnabled || !FailStandardAfterDisable;
+        public void DisableWinRe() => WinReEnabled = false;
+        public void StageWinReImage(int disk, int partition) { }
+        public void EnableWinRe()
+        {
+            EnableCalls++;
+            if (FailEnable) throw new IOException("enable unavailable");
+            WinReEnabled = true;
+            WinRePartition = Layout.Partitions.Any(x => x.Number == 2) ? 2 : RegisteredPartition;
+        }
+        public void DeleteRecovery(int disk, int partition, ulong offset, ulong size, string identity)
+        {
+            Layout = Layout with { Partitions = Layout.Partitions.Where(x => x.Offset != offset).ToArray() };
+            Snapshot = Snapshot with { Partitions = Snapshot.Partitions.Where(x => x.Offset != offset).ToArray() };
+        }
+        public int CreateRecovery(int disk, ulong offset, ulong size)
+        {
+            Layout = Layout with { Partitions = [.. Layout.Partitions, new(3, offset, size, Guid.NewGuid(), Type, 0, "Recovery")] };
+            Snapshot = Snapshot with { Partitions = [.. Snapshot.Partitions, Part(3, offset, size, 'R') with { Letter = null }] };
+            return 3;
+        }
+        public void PrepareRecovery(int disk, int partition)
+        {
+            if (FailPrepare) throw new IOException("prepare unavailable");
+            var type = Guid.Parse("de94bba4-06d1-4d40-a16a-bfd50179d6ac");
+            Layout = Layout with { Partitions = Layout.Partitions.Select(x => x.Number == partition ? x with { Type = type, Attributes = 0x8000000000000001 } : x).ToArray() };
+            Snapshot = Snapshot with { Partitions = Snapshot.Partitions.Select(x => x.Number == partition ? x with { GptType = type.ToString(), Label = "Recovery" } : x).ToArray() };
+        }
+        public void RegisterRecovery(int disk, int partition) => RegisteredPartition = partition;
     }
 
     private static (Fake Fake, Store Store, MergePlan Plan, string Dir) Setup(bool failLock = false, string? lockDetails = null)
@@ -83,6 +112,61 @@ public class MergeRunnerTests
         return (fake, new Store(), plan, dir);
     }
     private static MergeRunner Runner(Fake fake, Store store, string dir) => new(fake, fake, fake, store, Path.Combine(dir, "journal"), 'C');
+
+    private static (Fake Fake, Store Store, MergePlan Plan, string Dir) SetupRecovery()
+    {
+        var (fake, store, _, dir) = Setup();
+        var g = PartitionRules.GiB;
+        var recoveryType = Guid.Parse("de94bba4-06d1-4d40-a16a-bfd50179d6ac");
+        fake.Layout = fake.Layout with { Partitions = [fake.Layout.Partitions[0] with { Offset = g, Size = 100 * g },
+            fake.Layout.Partitions[1] with { Offset = 101 * g, Size = g, Type = recoveryType }] };
+        fake.Snapshot = fake.Snapshot with { Disks = [fake.Snapshot.Disks[0] with { Size = 112 * g }],
+            Partitions = [Part(1, g, 100 * g, 'C'), Part(2, 101 * g, g, 'R') with { Letter = null, GptType = recoveryType.ToString(), IsHidden = true }] };
+        var checkedPlan = MergePlanner.Plan(fake.Snapshot, 0, 1, [102 * g], 'C');
+        Assert.True(checkedPlan.Allowed, checkedPlan.Reason);
+        return (fake, store, checkedPlan.Plan!, dir);
+    }
+    [Theory, InlineData(false), InlineData(true)]
+    public void RecoveryAbortRestoresAndReportsFinalStatus(bool enableFails)
+    {
+        var (fake, store, plan, dir) = SetupRecovery();
+        try
+        {
+            fake.FailStandardAfterDisable = true; fake.FailEnable = enableFails;
+            var log = new List<string>();
+            var result = Runner(fake, store, dir).Start(fake.Snapshot, plan, new(true), log.Add);
+            Assert.False(result.Succeeded);
+            Assert.True(result.Incomplete);
+            Assert.Equal(!enableFails, fake.WinReEnabled);
+            Assert.Equal(1, fake.EnableCalls);
+            Assert.Contains(enableFails ? "WinRE: Disabled" : "WinRE: Enabled", result.Message);
+            Assert.Contains(log, x => x.Contains(enableFails ? "Windows RE status: Disabled" : "Windows RE status: Enabled"));
+            Assert.Equal(100 * PartitionRules.GiB, fake.Snapshot.Partitions[0].Size);
+            Assert.Equal(2, fake.Layout.Partitions.Count);
+            fake.FailStandardAfterDisable = false; fake.FailEnable = false;
+            Assert.True(Runner(fake, store, dir).Continue(store.Value!).Succeeded);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+    [Fact] public void RecoveryResumeAfterFallbackOnWindowsRegistersNewPartition()
+    {
+        var (fake, store, plan, dir) = SetupRecovery();
+        try
+        {
+            fake.FailPrepare = true;
+            var result = Runner(fake, store, dir).Start(fake.Snapshot, plan, new(true));
+            Assert.False(result.Succeeded);
+            Assert.True(fake.WinReEnabled);
+            Assert.Equal(1, fake.WinRePartition);
+            fake.FailPrepare = false;
+            result = Runner(fake, store, dir).Continue(store.Value!);
+            Assert.True(result.Succeeded, result.Message);
+            Assert.Equal(3, fake.WinRePartition);
+            Assert.True(fake.WinReEnabled);
+            Assert.Null(store.Value);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 
     [Fact] public void LockFailureCancelsBeforeRawWrite()
     {
