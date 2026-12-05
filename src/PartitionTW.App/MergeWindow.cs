@@ -103,6 +103,7 @@ public sealed class MergeWindow : Window
                     text => Dispatcher.Invoke(() =>
                     {
                         status.Text = text;
+                        storage.ReadLog?.Invoke(text);
                         if (text.StartsWith("步驟 ") && int.TryParse(text.Split('/')[0].Split(' ')[1], out var stepNumber) && stepNumber != activeStep)
                         {
                             activeStep = stepNumber;
