@@ -1,6 +1,11 @@
 name: MSIX
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Package version override (e.g. 0.3.0 or 0.3.0.0)'
+        type: string
+        required: false
   push:
     tags: ['v*']
 jobs:
@@ -19,9 +24,32 @@ jobs:
       - name: Build Store MSIX
         if: vars.STORE_IDENTITY_NAME != ''
         shell: pwsh
-        run: ./build/msix.ps1 -Version '0.1.9.0' -IdentityName '${{ vars.STORE_IDENTITY_NAME }}' -Publisher '${{ vars.STORE_PUBLISHER }}' -PublisherDisplayName '${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}' -OutFile "$PWD/publish/store/PartitionTW-0.1.9-store.msix"
+        env:
+          PACKAGE_VERSION: ${{ inputs.version }}
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $version = $env:PACKAGE_VERSION
+          if (-not $version) {
+            if ($env:GITHUB_REF_TYPE -eq 'tag') {
+              $version = $env:GITHUB_REF_NAME
+            } else {
+              [xml]$project = Get-Content src/PartitionTW.App/PartitionTW.App.csproj -Raw
+              $version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+            }
+          }
+          if ($version -notmatch '^v?(?<release>[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})(\.0)?$') {
+            throw "Expected a version such as 0.3.0 or 0.3.0.0, got: $version"
+          }
+          $release = [version]$Matches.release
+          if ($release.Major -gt 65535 -or $release.Minor -gt 65535 -or $release.Build -gt 65535) {
+            throw "Package version components must be at most 65535: $version"
+          }
+          ./build/msix.ps1 -Version "$release.0" -IdentityName $env:STORE_IDENTITY_NAME -Publisher $env:STORE_PUBLISHER -PublisherDisplayName $env:STORE_PUBLISHER_DISPLAY_NAME -OutFile "$PWD/publish/store/PartitionTW-$release-store.msix"
       - uses: actions/upload-artifact@v4
         if: vars.STORE_IDENTITY_NAME != ''
         with:
           name: PartitionTW-store-msix
           path: publish/store/*.msix
+          if-no-files-found: error
