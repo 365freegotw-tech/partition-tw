@@ -15,6 +15,7 @@ public class RunnerTests
         public bool Ac = true;
         public string? FailAt;
         public bool ReturnOldNumber;
+        public bool CreatedWithoutDefaultLetter;
         public bool RenumberAfterDelete;
         public List<string> Steps = [];
         public int ReadCount;
@@ -49,7 +50,7 @@ public class RunnerTests
             Step("Create");
             CreatedGeometry = (disk, offset, size);
             var number = State.Partitions.Where(p => p.DiskNumber == disk).Max(p => p.Number) + 1;
-            State = State with { Partitions = [.. State.Partitions, Part(number, offset, size, null) with { DiskNumber = disk, IsBoot = false, FileSystem = "", Label = "", FreeBytes = 0 }] };
+            State = State with { Partitions = [.. State.Partitions, Part(number, offset, size, null) with { DiskNumber = disk, IsBoot = false, FileSystem = "", Label = "", FreeBytes = 0, NoDefaultDriveLetter = CreatedWithoutDefaultLetter }] };
             return ReturnOldNumber ? 1 : number;
         }
         public void Format(int disk, int partition, FileSystemKind kind)
@@ -228,6 +229,60 @@ public class RunnerTests
         var s = Initial(); var f = new Fake(s) { ReturnOldNumber = true };
         Assert.False(Run(f, s).Succeeded);
         Assert.DoesNotContain("Format", f.Steps);
+    }
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Create")]
+    [InlineData("Format")]
+    public void NewPartitionWithoutDefaultLetterCanBeCompleted(string? interruptedAt)
+    {
+        var initial = Initial(Part() with { IsPageFile = true });
+        var fake = new Fake(initial) { CreatedWithoutDefaultLetter = true, FailAt = interruptedAt };
+        var store = new PendingStore();
+        var runner = new OperationRunner(fake, 'C', fake, store);
+        var result = runner.Execute(initial, Create(letter: 'G', label: "資料測試", bytes: G), new(true));
+        if (interruptedAt is not null)
+        {
+            Assert.True(result.Incomplete);
+            Assert.NotNull(store.Value);
+            fake.FailAt = null;
+            result = runner.Recover(store.Value, false);
+        }
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Null(store.Value);
+        var created = Assert.Single(result.Current.Partitions, p => p.Number == 2);
+        Assert.True(created.NoDefaultDriveLetter);
+        Assert.Equal("NTFS", created.FileSystem);
+        Assert.Equal("資料測試", created.Label);
+        Assert.Equal('G', created.Letter);
+    }
+    [Fact] public void RecoveryRejectsPageFileOnNonWindowsSource()
+    {
+        var source = Part(size: 90 * G, letter: 'E') with { IsBoot = false, IsPageFile = true };
+        var fake = new Fake(Initial(source));
+        var pending = new PendingCreate(Create(), 100 * G, G, 'E', "Shrunk", null, "test-disk-0");
+        var result = new OperationRunner(fake, 'C').Recover(pending, false);
+        Assert.False(result.Succeeded);
+        Assert.True(result.Incomplete);
+        Assert.Contains("來源分割區或磁碟狀態已變更", result.Message);
+        Assert.Empty(fake.Steps);
+    }
+    [Theory]
+    [InlineData(Operation.Create)]
+    [InlineData(Operation.Expand)]
+    [InlineData(Operation.Delete)]
+    [InlineData(Operation.Format)]
+    public void ExistingPartitionWithoutDefaultLetterRemainsProtected(Operation kind)
+    {
+        var target = Part(letter: 'E') with { IsBoot = false, NoDefaultDriveLetter = true };
+        var snapshot = Initial(target);
+        var fake = new Fake(snapshot);
+        var request = Create() with { Kind = kind };
+        Assert.True(PartitionRules.IsProtected(target));
+        Assert.False(PartitionRules.CanSelect(target, kind, 'C'));
+        Assert.False(PartitionRules.Check(snapshot, request, 'C').Allowed);
+        Assert.False(Run(fake, snapshot, request).Succeeded);
+        Assert.Empty(fake.Steps);
     }
     [Fact] public void ExistingFreeSpaceCreationDoesNotShrink()
     {

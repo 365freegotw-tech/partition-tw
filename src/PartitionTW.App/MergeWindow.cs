@@ -12,8 +12,8 @@ public sealed class MergeWindow : Window
 {
     private readonly StorageSnapshot snapshot;
     private readonly WindowsStorageProvider storage;
-    private readonly PendingMergeFile store = new();
-    private readonly char? systemDrive = Environment.GetEnvironmentVariable("SystemDrive")?.FirstOrDefault();
+    private readonly PendingMergeStateStore store = new(AppState.Root);
+    private readonly char? systemDrive = AppState.SystemDrive;
     private readonly ComboBox targets = new() { MinWidth = 440 };
     private readonly StackPanel spaces = new();
     private readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap, FontSize = 17, Margin = new(0, 14, 0, 8) };
@@ -84,7 +84,10 @@ public sealed class MergeWindow : Window
         summary.Text = $"{(moveText.Length > 0 ? moveText + "會移到後面，大小與資料不變；" : "")}{target.Letter} 槽增加 {plan.AddedBytes / (double)PartitionRules.GiB:F1} GiB。" +
             (plan.Steps.Any(x => x.Kind == MergeStepKind.RebuildRecovery) ? "Windows 復原分割區會在新位置重建。" : "") +
             $"預估至少 {minutes} 分鐘；執行期間請保持供電。";
-        execute.IsEnabled = !running && backedUp.IsChecked == true && store.Load() is null;
+        bool noPending;
+        try { noPending = store.Load() is null; }
+        catch (Exception ex) { noPending = false; summary.Text = ex.Message; }
+        execute.IsEnabled = !running && backedUp.IsChecked == true && noPending;
     }
 
     private async void ExecuteClicked(object sender, RoutedEventArgs e)
@@ -98,7 +101,7 @@ public sealed class MergeWindow : Window
         var activeStep = -1;
         try
         {
-            var result = await Task.Run(() => new MergeRunner(storage, storage, new WindowsMergeDevice { DiagnosticLog = storage.ReadLog }, store, PendingMergeFile.DirectoryPath, systemDrive)
+            var result = await Task.Run(() => new MergeRunner(storage, storage, new WindowsMergeDevice { DiagnosticLog = storage.ReadLog }, store, AppState.Root, systemDrive)
                 .Start(snapshot, plan, new Confirmation(true),
                     text => Dispatcher.Invoke(() =>
                     {

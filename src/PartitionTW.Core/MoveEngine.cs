@@ -1,7 +1,5 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Runtime.InteropServices;
-using System.ComponentModel;
 
 namespace PartitionTW.Core;
 
@@ -9,34 +7,18 @@ public sealed record CopiedChunk(ulong Source, ulong Destination, int Length, st
 public sealed record MoveJournal(string DiskIdentity, ulong Source, ulong Destination, ulong Size, int ChunkBytes,
     IReadOnlyList<CopiedChunk> Completed, CopiedChunk? Staged = null);
 
-public sealed class MoveEngine(string journalDirectory)
+// The journal and the staged chunk (raw disk bytes) are stored only through IStateArea, which in the
+// application is the administrator-only state directory with atomic write-through replacement.
+public sealed class MoveEngine(IStateArea area)
 {
-    private string JournalPath => Path.Combine(journalDirectory, "move-journal.json");
-    private string StagePath => Path.Combine(journalDirectory, "move-stage.bin");
+    private const string JournalName = "move-journal.json";
+    private const string StageName = "move-stage.bin";
 
-    public MoveJournal? Load() => File.Exists(JournalPath)
-        ? JsonSerializer.Deserialize<MoveJournal>(File.ReadAllText(JournalPath)) ?? throw new InvalidDataException("搬移日誌格式錯誤。")
+    public MoveJournal? Load() => area.Read(JournalName) is { } data
+        ? JsonSerializer.Deserialize<MoveJournal>(data) ?? throw new InvalidDataException("搬移日誌格式錯誤。")
         : null;
 
-    private void Save(MoveJournal journal)
-    {
-        Directory.CreateDirectory(journalDirectory);
-        var temp = JournalPath + ".new";
-        using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            JsonSerializer.Serialize(file, journal);
-            file.Flush(true);
-        }
-        if (OperatingSystem.IsWindows())
-        {
-            if (!MoveFileEx(temp, JournalPath, 0x1 | 0x8))
-                throw new IOException("搬移紀錄無法更新，請重新開機後繼續。", new Win32Exception(Marshal.GetLastWin32Error()));
-        }
-        else File.Move(temp, JournalPath, true);
-    }
-
-    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool MoveFileEx(string from, string to, uint flags);
+    private void Save(MoveJournal journal) => area.Write(JournalName, JsonSerializer.SerializeToUtf8Bytes(journal));
 
     private static byte[] ReadAt(Stream disk, ulong offset, int length)
     {
@@ -77,10 +59,9 @@ public sealed class MoveEngine(string journalDirectory)
             byte[] data;
             if (journal.Staged is not null)
             {
-                if (journal.Staged.Source != chunk.Source || journal.Staged.Destination != chunk.Destination ||
-                    journal.Staged.Length != chunk.Length || !File.Exists(StagePath))
-                    throw new InvalidDataException("暫存區塊與日誌不符，已停止。");
-                data = File.ReadAllBytes(StagePath);
+                var staged = journal.Staged.Source == chunk.Source && journal.Staged.Destination == chunk.Destination &&
+                    journal.Staged.Length == chunk.Length ? area.Read(StageName) : null;
+                data = staged ?? throw new InvalidDataException("暫存區塊與日誌不符，已停止。");
                 if (data.Length != chunk.Length || Hash(data) != journal.Staged.Sha256)
                     throw new InvalidDataException("暫存區塊雜湊不符，已停止。");
             }
@@ -88,12 +69,7 @@ public sealed class MoveEngine(string journalDirectory)
             {
                 data = ReadAt(disk, chunk.Source, chunk.Length);
                 chunk = chunk with { Sha256 = Hash(data) };
-                Directory.CreateDirectory(journalDirectory);
-                using (var stage = new FileStream(StagePath, FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    stage.Write(data);
-                    stage.Flush(true);
-                }
+                area.Write(StageName, data);
                 journal = journal with { Staged = chunk };
                 Save(journal);
             }
@@ -105,7 +81,7 @@ public sealed class MoveEngine(string journalDirectory)
                 throw new IOException("寫入後區塊雜湊不符，已停止。");
             journal = journal with { Completed = [.. journal.Completed, journal.Staged], Staged = null };
             Save(journal);
-            File.Delete(StagePath);
+            area.Delete(StageName);
             progress?.Invoke((ulong)journal.Completed.Count * (ulong)chunkBytes > size ? size : (ulong)journal.Completed.Count * (ulong)chunkBytes, size);
         }
         // Keep the journal until the partition table and filesystem checks are complete.
@@ -122,7 +98,7 @@ public sealed class MoveEngine(string journalDirectory)
 
     public void Clear()
     {
-        File.Delete(JournalPath);
-        File.Delete(StagePath);
+        area.Delete(StageName);
+        area.Delete(JournalName);
     }
 }

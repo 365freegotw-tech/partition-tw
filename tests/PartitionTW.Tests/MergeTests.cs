@@ -118,7 +118,7 @@ public class MergeTests
             var original = new byte[8 * (int)M];
             Random.Shared.NextBytes(original);
             File.WriteAllBytes(path, original);
-            var engine = new MoveEngine(Path.Combine(dir, "journal"));
+            var engine = new MoveEngine(TestState.Area());
             using (var disk = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Assert.Throws<OperationCanceledException>(() => engine.CopyRight(disk, "disk-1", M, 2 * M, 5 * M, (int)M,
                     (done, _) => { if (done >= M) throw new OperationCanceledException(); }));
@@ -138,7 +138,7 @@ public class MergeTests
         {
             var path = Path.Combine(dir, "disk.bin");
             File.WriteAllBytes(path, new byte[5 * (int)M]);
-            var engine = new MoveEngine(Path.Combine(dir, "journal"));
+            var engine = new MoveEngine(TestState.Area());
             using (var disk = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Assert.Throws<OperationCanceledException>(() => engine.CopyRight(disk, "disk-1", M, 2 * M, 2 * M, (int)M,
                     (_, _) => throw new OperationCanceledException()));
@@ -163,7 +163,7 @@ public class MergeTests
             var original = new byte[5 * (int)M];
             Random.Shared.NextBytes(original);
             File.WriteAllBytes(path, original);
-            var engine = new MoveEngine(Path.Combine(dir, "journal"));
+            var engine = new MoveEngine(TestState.Area());
             using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             using (var interrupted = new InterruptedWriteStream(file))
                 Assert.Throws<IOException>(() => engine.CopyRight(interrupted, "disk-1", M, 2 * M, 2 * M, (int)M));
@@ -190,7 +190,7 @@ public class MergeTests
             bytes.AsSpan(2 * (int)M, 2 * (int)M).Fill(0xD);
             bytes.AsSpan(5 * (int)M, 2 * (int)M).Fill(0xE);
             File.WriteAllBytes(image, bytes);
-            var engine = new MoveEngine(Path.Combine(dir, "journal"));
+            var engine = new MoveEngine(TestState.Area());
             using (var disk = new FileStream(image, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 foreach (var step in plan.Steps.Where(x => x.Kind == MergeStepKind.Move))
                 {

@@ -4,9 +4,9 @@
   # /info confirms Disabled and the staged image is a nonempty regular file.
   # Enumeration failures, reparse points and unexpected files fail closed.
   function Test-StagedDisabledImage {
-    $info = & reagentc.exe /info 2>&1 | Out-String
+    $info = & (Get-SystemTool 'reagentc.exe') /info 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0 -or $info -notmatch 'Windows\s*RE\s*(status|狀態|状态)\s*[:：]\s*(Disabled|已停用|已禁用|停用|禁用)') { return $false }
-    $image = Get-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\Recovery\winre.wim') -Force -ErrorAction Stop
+    $image = Get-Item -LiteralPath (Join-Path $script:SystemDirectory 'Recovery\winre.wim') -Force -ErrorAction Stop
     return (-not $image.PSIsContainer -and $image.Length -gt 0 -and -not ($image.Attributes -band [IO.FileAttributes]::ReparsePoint))
   }
   $items = @(Get-ChildItem -LiteralPath $Root -Force -ErrorAction Stop)

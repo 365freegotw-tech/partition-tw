@@ -4,9 +4,9 @@ Official website: [keelungit.com/partition-tw](https://keelungit.com/partition-t
 
 PartitionTW is a Windows partition manager by keelungIT. It offers Traditional Chinese and English interfaces. License: MIT. Copyright © 2026 keelungIT.
 
-Current version: **v0.3.1**.
+Current version: **v0.3.2**.
 
-This version fixes merging on Windows 10 when disabling Windows Recovery removes its old directory. If an operation stops after disabling recovery, the app attempts to enable it again and reports the final state in the result and log. If it remains disabled or its state cannot be confirmed, keep the log and address recovery before continuing. It also fixes access restrictions when rebuilding the recovery partition from the MSIX installation.
+This version hardens how the app protects its own data. Resume records, move journals, staged disk blocks, logs and the built-in PowerShell scripts are kept in `%ProgramData%\PartitionTWState`, which only Administrators and SYSTEM can open; the app refuses links or changed permissions there. System tools are started only from the Windows system folder with checked arguments, and only one copy of the app can run at a time. An unfinished merge from v0.3.1 is imported automatically after its file permissions are checked. Unfinished create or recovery-rebuild records from older versions are stored in the per-user profile; for safety they are no longer resumed, so refresh and review the disk layout before continuing.
 
 ## Download
 

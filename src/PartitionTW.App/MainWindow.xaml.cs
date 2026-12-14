@@ -12,9 +12,9 @@ namespace PartitionTW.App;
 public partial class MainWindow : Window
 {
     private readonly WindowsStorageProvider _provider = new();
-    private readonly PendingCreateFile _pendingStore = new();
-    private readonly PendingRecoveryFile _recoveryStore = new();
-    private readonly PendingMergeFile _mergeStore = new();
+    private readonly PendingCreateStateStore _pendingStore = new(AppState.Root);
+    private readonly PendingRecoveryStateStore _recoveryStore = new(AppState.Root);
+    private readonly PendingMergeStateStore _mergeStore = new(AppState.Root);
     private StorageSnapshot? _snapshot;
     private OperationRequest? _preview;
     private PartitionInfo? _rightToDelete;
@@ -25,8 +25,7 @@ public partial class MainWindow : Window
     private readonly object _logLock = new();
     private string[] _statusLines = ["請先選擇操作並預覽。"];
     private string? _readError;
-    private readonly string _logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PartitionTW", "operations.log");
-    private readonly string _introPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PartitionTW", "intro-seen");
+    private string? _stateError = AppState.Prepare();
     private sealed record Target(int Disk, int Partition, ulong Offset, string Name);
     public MainWindow()
     {
@@ -37,7 +36,20 @@ public partial class MainWindow : Window
         Height = Math.Min(830, area.Height);
         Left = area.Left + (area.Width - Width) / 2;
         Top = area.Top + (area.Height - Height) / 2;
-        Loaded += async (_, _) => { ShowIntro(); ShowPending(); if (_mergeStore.Load() is null) await Refresh(); };
+        Loaded += async (_, _) =>
+        {
+            var notices = AppState.TakeNotices().ToList();
+            foreach (var notice in notices) Log(notice);
+            if (_stateError is not null) Log($"STATE {_stateError}");
+            if (AppState.LegacyUserStateExists())
+            {
+                Log("LEGACY per-user resume file ignored");
+                notices.Add("舊版留下的未完成操作紀錄存放在一般帳號可修改的位置，基於安全不會自動續做。請重新整理並確認磁碟狀態後再操作。");
+            }
+            ShowIntro(); ShowPending();
+            if (_stateError is null && Load(_mergeStore.Load) is null) await Refresh();
+            if (_stateError is null && notices.Count > 0) SetStatus([.. _statusLines, .. notices]);
+        };
     }
     private void SetStatus(params string[] lines)
     {
@@ -48,19 +60,25 @@ public partial class MainWindow : Window
     private void RenderStatus() => StatusText.Text = _readError is null
         ? string.Join("\n", _statusLines.Select(L.T))
         : $"{L.T("讀取磁碟配置失敗。請匯出紀錄並確認 Windows Storage 服務。")} {_readError}";
-    private void Log(string message)
+    private void Log(string message) { lock (_logLock) AppState.Log(message); }
+    // Resume records come only from the administrator-only state directory. If its security
+    // check fails, every disk operation stays disabled and the reason is shown.
+    private T? Load<T>(Func<T?> load) where T : class
     {
-        lock (_logLock)
+        if (_stateError is not null) return null;
+        try { return load(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_logPath)!);
-            File.AppendAllText(_logPath, $"{DateTimeOffset.Now:O} {message}{Environment.NewLine}");
+            _stateError = ex is StateSecurityException ? ex.Message : "暫存與續做資料夾無法使用，已停止磁碟操作。";
+            Log($"STATE {ex.Message}");
+            return null;
         }
     }
     private PendingCreate? ShowPending()
     {
-        var pending = _pendingStore.Load();
-        var recovery = _recoveryStore.Load();
-        var merge = _mergeStore.Load();
+        var pending = Load(_pendingStore.Load);
+        var recovery = Load(_recoveryStore.Load);
+        var merge = Load(_mergeStore.Load);
         PendingPanel.Visibility = pending is null && recovery is null && merge is null ? Visibility.Collapsed : Visibility.Visible;
         RestoreButton.Visibility = merge is null ? Visibility.Visible : Visibility.Collapsed;
         if (merge is not null)
@@ -89,8 +107,9 @@ public partial class MainWindow : Window
                 letter, pending.Request.Bytes / (double)PartitionRules.GiB);
             SetStatus("有未完成操作；請先處理上方的選項。");
         }
-        PreviewButton.IsEnabled = TargetBox.IsEnabled = pending is null && recovery is null && merge is null && _snapshot is not null && !_reading && !_running;
-        MergeButton.IsEnabled = merge is null && pending is null && recovery is null && _snapshot is not null && !_running && !_reading;
+        if (_stateError is not null) SetStatus(_stateError);
+        PreviewButton.IsEnabled = TargetBox.IsEnabled = _stateError is null && pending is null && recovery is null && merge is null && _snapshot is not null && !_reading && !_running;
+        MergeButton.IsEnabled = _stateError is null && merge is null && pending is null && recovery is null && _snapshot is not null && !_running && !_reading;
         UpdateExecute();
         return pending;
     }
@@ -129,7 +148,7 @@ public partial class MainWindow : Window
             _reading = false;
             _readCancellation?.Dispose(); _readCancellation = null;
             RefreshButton.IsEnabled = true;
-            PreviewButton.IsEnabled = TargetBox.IsEnabled = _snapshot is not null;
+            PreviewButton.IsEnabled = TargetBox.IsEnabled = _snapshot is not null && _stateError is null;
             CancelReadButton.Visibility = Visibility.Collapsed;
             RenderAllDisks();
             ShowPending();
@@ -234,7 +253,7 @@ public partial class MainWindow : Window
         }
         else LimitText.Text = req.Kind is Operation.Delete or Operation.Format ? L.T(result.Reason) : result.Allowed || result.MaxBytes > 0 ? $"{L.T("可用上限")}: {result.MaxBytes / (double)PartitionRules.GiB:F1} GiB" : L.T(result.Reason);
     }
-    private static char? SystemDrive() => Environment.GetEnvironmentVariable("SystemDrive") is { Length: > 0 } s ? s[0] : null;
+    private static char? SystemDrive() => AppState.SystemDrive;
     private Operation ActionMode() => CreateRadio.IsChecked == true ? Operation.Create : ExpandRadio.IsChecked == true ? Operation.Expand : DeleteRadio.IsChecked == true ? Operation.Delete : Operation.Format;
     private void InvalidatePreview()
     {
@@ -262,8 +281,8 @@ public partial class MainWindow : Window
     private void UpdateExecute()
     {
         if (ExecuteButton is null) return;
-        ExecuteButton.IsEnabled = !_running && _preview is not null && BackupBox.IsChecked == true &&
-            _pendingStore.Load() is null && _recoveryStore.Load() is null && _mergeStore.Load() is null;
+        ExecuteButton.IsEnabled = !_running && _stateError is null && _preview is not null && BackupBox.IsChecked == true &&
+            Load(_pendingStore.Load) is null && Load(_recoveryStore.Load) is null && Load(_mergeStore.Load) is null;
     }
     private void PreviewClicked(object sender, RoutedEventArgs e)
     {
@@ -356,45 +375,45 @@ public partial class MainWindow : Window
     }
     private async void ResumeClicked(object sender, RoutedEventArgs e)
     {
-        if (_mergeStore.Load() is not null) await ResumeMerge();
-        else if (_recoveryStore.Load() is not null) await RecoverRecovery(false);
+        if (Load(_mergeStore.Load) is not null) await ResumeMerge();
+        else if (Load(_recoveryStore.Load) is not null) await RecoverRecovery(false);
         else await RecoverPending(false);
     }
     private async Task ResumeMerge()
     {
-        var pending = _mergeStore.Load();
+        var pending = Load(_mergeStore.Load);
         if (pending is null || _running) return;
         if (new PromptWindow(this, "將核對磁碟識別與已完成區塊後續做。請確認已備份。", "繼續合併").ShowDialog() != true) return;
         _running = true; ShowPending();
         try
         {
             var result = await Task.Run(() => new MergeRunner(_provider, _provider, new WindowsMergeDevice(), _mergeStore,
-                PendingMergeFile.DirectoryPath, SystemDrive()).Continue(pending, step => Dispatcher.Invoke(() => { SetStatus(step); Log(step); })));
+                AppState.Root, SystemDrive()).Continue(pending, step => Dispatcher.Invoke(() => { SetStatus(step); Log(step); })));
             SetStatus(result.Message);
             if (result.Succeeded) _snapshot = result.Current;
         }
         catch (Exception ex) { SetStatus(ex.Message); Log($"MERGE RESUME ERROR {ex.Message}"); }
-        finally { _running = false; ShowPending(); RenderAllDisks(); if (_mergeStore.Load() is null) await Refresh(); }
+        finally { _running = false; ShowPending(); RenderAllDisks(); if (Load(_mergeStore.Load) is null) await Refresh(); }
     }
     private async void MergeClicked(object sender, RoutedEventArgs e)
     {
-        if (_snapshot is null || _running || _reading || _mergeStore.Load() is not null) return;
+        if (_snapshot is null || _running || _reading || Load(_mergeStore.Load) is not null) return;
         new MergeWindow(this, _snapshot, _provider).ShowDialog();
         await RefreshDiskIfAvailable();
     }
     private async Task RefreshDiskIfAvailable()
     {
-        if (_mergeStore.Load() is null) await Refresh();
+        if (Load(_mergeStore.Load) is null) await Refresh();
         else ShowPending();
     }
     private async void RestoreClicked(object sender, RoutedEventArgs e)
     {
-        if (_recoveryStore.Load() is not null) await RecoverRecovery(true);
+        if (Load(_recoveryStore.Load) is not null) await RecoverRecovery(true);
         else await RecoverPending(true);
     }
     private async Task RecoverRecovery(bool enableOnly)
     {
-        var pending = _recoveryStore.Load();
+        var pending = Load(_recoveryStore.Load);
         if (pending is null || _running || _reading) return;
         var action = L.T(enableOnly ? "重新啟用復原環境" : "繼續重建復原分割區");
         if (new PromptWindow(this, L.T("系統會重新核對磁碟與 WinRE 狀態。請確認已備份並選擇動作。"), action).ShowDialog() != true) return;
@@ -426,7 +445,7 @@ public partial class MainWindow : Window
     }
     private async Task RecoverPending(bool restore)
     {
-        var pending = _pendingStore.Load();
+        var pending = Load(_pendingStore.Load);
         if (pending is null || _running || _reading) return;
         var action = L.T(restore ? "把空間併回原槽" : "繼續建立新槽");
         var prompt = new PromptWindow(this, L.T("系統會重新驗證原槽及未配置空間。請確認已備份，並核對選擇的動作。"), action);
@@ -463,7 +482,7 @@ public partial class MainWindow : Window
     }
     private async Task Perform(OperationRequest request)
     {
-        if (_snapshot is null || _running || _pendingStore.Load() is not null || _recoveryStore.Load() is not null) return;
+        if (_snapshot is null || _running || _stateError is not null || Load(_pendingStore.Load) is not null || Load(_recoveryStore.Load) is not null) return;
         var preview = _snapshot;
         if (request.RebuildRecovery)
         {
@@ -500,7 +519,7 @@ public partial class MainWindow : Window
             ShowRepairOption(checks);
         }
         catch (Exception ex) { Log($"ERROR {ex.Message}"); SetStatus(ex.Message); }
-        finally { _running = false; RefreshButton.IsEnabled = true; PreviewButton.IsEnabled = true; DeleteRightButton.IsEnabled = true; RenderAllDisks(); ShowPending(); }
+        finally { _running = false; RefreshButton.IsEnabled = true; PreviewButton.IsEnabled = _stateError is null; DeleteRightButton.IsEnabled = true; RenderAllDisks(); ShowPending(); }
     }
     private void ShowRepairOption(IReadOnlyList<ScanResult> checks)
     {
@@ -527,14 +546,15 @@ public partial class MainWindow : Window
     private void DiskCheckWebClicked(object sender, RoutedEventArgs e) => OpenDiskCheck(ActionDialog.WebUrl);
     private void ShowIntro()
     {
-        IntroPanel.Visibility = File.Exists(_introPath) ? Visibility.Collapsed : Visibility.Visible;
+        bool seen;
+        try { seen = AppState.Root.Read("intro-seen") is not null; } catch (Exception) { seen = false; }
+        IntroPanel.Visibility = seen ? Visibility.Collapsed : Visibility.Visible;
         IntroText.Text = L.T("調整前建議先確認硬碟健康。可以免費下載 DiskCheck TW 掃描硬碟健康狀態，硬碟有異常時請先備份，不要調整分割區。");
         IntroStoreButton.Content = L.T("微軟 Store"); IntroWebButton.Content = L.T("官方網站"); IntroDismissButton.Content = L.T("了解");
     }
     private void IntroDismissClicked(object sender, RoutedEventArgs e)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_introPath)!);
-        File.WriteAllText(_introPath, DateTimeOffset.Now.ToString("O"));
+        try { AppState.Root.Write("intro-seen", StateText.Line("seen")); } catch (Exception ex) { Log($"STATE intro {ex.Message}"); }
         IntroPanel.Visibility = Visibility.Collapsed;
     }
     private async void RepairClicked(object sender, RoutedEventArgs e)
@@ -555,9 +575,12 @@ public partial class MainWindow : Window
     }
     private void ExportClicked(object sender, RoutedEventArgs e)
     {
-        if (!File.Exists(_logPath)) { SetStatus("目前沒有紀錄。"); return; }
+        byte[]? log;
+        try { log = AppState.Root.Read("operations.log"); } catch (Exception ex) { SetStatus(ex.Message); return; }
+        if (log is null) { SetStatus("目前沒有紀錄。"); return; }
         var dialog = new SaveFileDialog { FileName = "PartitionTW-operations.log", Filter = "Log (*.log)|*.log" };
-        if (dialog.ShowDialog() == true) File.Copy(_logPath, dialog.FileName, true);
+        // Written only to the destination the user picked in the save dialog.
+        if (dialog.ShowDialog() == true) File.WriteAllBytes(dialog.FileName, log);
     }
     private void LanguageChanged(object sender, SelectionChangedEventArgs e)
     {

@@ -64,7 +64,7 @@ public sealed class ReadCoordinator(IReadProbeSource source, TimeSpan? itemTimeo
         await WarmupCoreAsync(isRestart: false);
 
         using var total = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        async Task<(T? Value, string? Error)> Query<T>(string action, int disk = -1, int partition = -1)
+        async Task<(T? Value, string? Error)> Query<T>(string action, int disk = BridgeRequests.Unused, int partition = BridgeRequests.Unused)
         {
             var item = disk < 0 ? "磁碟清單" : partition < 0 ? $"Disk {disk}" : $"Disk {disk} / 分割區 {partition}";
             var label = $"{item} · {action}";

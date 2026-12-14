@@ -11,6 +11,7 @@ public class ReadCoordinatorTests
     private sealed class FakeSource(bool hangY = true, SafetyProbe? ySafety = null, bool unlettered = false) : IReadProbeSource
     {
         public ConcurrentBag<string> Calls { get; } = [];
+        public ConcurrentBag<BridgeRequest> Requests { get; } = [];
         private static readonly DiskInfo Disk = new(1, 300 * G, PartitionStyle.Gpt, "Virtual", false, false, false, false, false);
         private static PartitionInfo Part(int number, ulong offset, char? letter) => new(1, number, offset, 100 * G, letter,
             "", "", 0, "{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}", 0, false, false, false, false,
@@ -18,6 +19,7 @@ public class ReadCoordinatorTests
         public async Task<string> QueryAsync(string action, int disk, int partition, CancellationToken cancellationToken)
         {
             Calls.Add($"{action}:{partition}");
+            Requests.Add(BridgeRequests.Query(action, disk, partition));
             if (hangY && action == "read-safety" && partition == 2) await Task.Delay(Timeout.Infinite, cancellationToken);
             object value = action switch
             {
@@ -102,6 +104,17 @@ public class ReadCoordinatorTests
         private static PartitionInfo Part(int disk) => new(disk, 1, G, 100 * G, (char)('R' + disk), "", "", 0,
             "{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}", 0, false, false, false, false, false, false,
             false, false, false, false, 0, 0);
+    }
+
+    [Fact]
+    public async Task FullReadSendsOnlyValidBridgeRequests()
+    {
+        var source = new FakeSource(hangY: false);
+        await new ReadCoordinator(source).ReadAsync();
+
+        Assert.Equal(new[] { "read-disk", "read-disks", "read-letters", "read-limits", "read-partitions", "read-safety", "read-volume" },
+            source.Requests.Select(request => request.Action).Distinct().Order(StringComparer.Ordinal));
+        Assert.All(source.Requests, request => Assert.Null(BridgeCommand.Validate(request)));
     }
 
     [Fact]

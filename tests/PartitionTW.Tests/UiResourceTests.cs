@@ -57,7 +57,8 @@ public class UiResourceTests
             // Add-Type C# here-strings use C# operators; validate the PowerShell around them.
             Assert.DoesNotMatch(unsupported, Regex.Replace(File.ReadAllText(script), @"(?ms)^using System;.*?^'@", ""));
         var provider = Source("src/PartitionTW.App/Storage/WindowsStorageProvider.cs");
-        Assert.Contains("\"System32\", \"WindowsPowerShell\", \"v1.0\", \"powershell.exe\"", provider);
+        Assert.Contains("\"WindowsPowerShell\", \"v1.0\", \"powershell.exe\"", Source("src/PartitionTW.Core/SafeProcess.cs"));
+        Assert.Contains("var psi = AppState.PowerShell();", provider);
         Assert.Contains("\"-NoProfile\"", provider);
         Assert.Contains("\"-ExecutionPolicy\", \"Bypass\"", provider);
     }

@@ -30,7 +30,7 @@ public sealed class WindowsMergeDevice : IMergeDevice
         SafeFileHandle? handle = null;
         try
         {
-            handle = Open($@"\\.\{char.ToUpperInvariant(letter)}:", Read | Write, 0);
+            handle = Open($@"\\.\{DriveLetter(letter)}:", Read | Write, 0);
             Control(handle, LockVolume, null, null);
             Control(handle, DismountVolume, null, null);
             return handle;
@@ -76,18 +76,19 @@ public sealed class WindowsMergeDevice : IMergeDevice
             throw new IOException("分割表更新後讀回欄位不符，已停止。");
     }
 
+    private static char DriveLetter(char letter) => char.ToUpperInvariant(letter) is var upper and >= 'A' and <= 'Z'
+        ? upper : throw new ArgumentException("磁碟代號不符合規則。");
+
     public string LockFailureDetails(char letter)
     {
         try
         {
-            var root = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows";
-            var psi = new ProcessStartInfo(Path.Combine(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
-            {
-                UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
-            };
+            var upper = DriveLetter(letter);
+            var psi = AppState.PowerShell();
+            psi.RedirectStandardOutput = true;
             psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-NonInteractive");
             psi.ArgumentList.Add("-Command");
-            psi.ArgumentList.Add($"Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*{char.ToUpperInvariant(letter)}:\\*' }} | Select-Object -First 8 -Property Name,ProcessId | ForEach-Object {{ $_.Name + \"`t\" + $_.ProcessId }}");
+            psi.ArgumentList.Add($"Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*{upper}:\\*' }} | Select-Object -First 8 -Property Name,ProcessId | ForEach-Object {{ $_.Name + \"`t\" + $_.ProcessId }}");
             using var p = Process.Start(psi);
             if (p is null || !p.WaitForExit(5000)) { try { p?.Kill(); } catch { } DiagnosticLog?.Invoke($"LOCK {letter} process lookup timed out"); return ""; }
             var output = p.StandardOutput.ReadToEnd().Trim();

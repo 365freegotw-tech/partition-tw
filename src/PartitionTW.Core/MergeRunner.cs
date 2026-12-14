@@ -23,7 +23,7 @@ public interface IPendingMergeStore
 }
 
 public sealed class MergeRunner(IStorageProvider storage, IRecoveryProvider recovery, IMergeDevice device,
-    IPendingMergeStore store, string journalDirectory, char? systemDrive)
+    IPendingMergeStore store, IStateArea journalArea, char? systemDrive)
 {
     public const ulong Hidden = 0x4000000000000000;
     public const ulong NoDefaultLetter = 0x8000000000000000;
@@ -138,7 +138,7 @@ public sealed class MergeRunner(IStorageProvider storage, IRecoveryProvider reco
                         if (live.Size != original.Size || live.Type != original.Type || live.Name != original.Name ||
                             live.Offset != original.Offset && live.Offset != step.DestinationOffset)
                             throw new InvalidOperationException("待搬移分割區欄位已變更。");
-                        var journal = new MoveEngine(Path.Combine(journalDirectory, $"move-{pending.StepIndex}"));
+                        var journal = new MoveEngine(journalArea.Child($"move-{pending.StepIndex}"));
                         if (live.Offset == step.DestinationOffset)
                         {
                             if (live.Attributes != original.Attributes) throw new InvalidOperationException("搬移後屬性讀回不符。");

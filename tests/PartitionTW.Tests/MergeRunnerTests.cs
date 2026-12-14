@@ -111,7 +111,7 @@ public class MergeRunnerTests
         var plan = MergePlanner.Plan(fake.Snapshot, 0, 1, [4 * M], 'C').Plan!;
         return (fake, new Store(), plan, dir);
     }
-    private static MergeRunner Runner(Fake fake, Store store, string dir) => new(fake, fake, fake, store, Path.Combine(dir, "journal"), 'C');
+    private static MergeRunner Runner(Fake fake, Store store, string dir) => new(fake, fake, fake, store, TestState.For(dir), 'C');
 
     private static (Fake Fake, Store Store, MergePlan Plan, string Dir) SetupRecovery()
     {

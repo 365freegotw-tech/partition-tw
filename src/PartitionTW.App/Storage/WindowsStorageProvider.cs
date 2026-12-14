@@ -37,19 +37,17 @@ public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider
 
     private static ProcessStartInfo CreateWorkerStartInfo()
     {
-        var windows = Environment.GetEnvironmentVariable("SystemRoot") ?? Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        var psi = new ProcessStartInfo(Path.Combine(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = new UTF8Encoding(false),
-            StandardErrorEncoding = new UTF8Encoding(false)
-        };
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(AppContext.BaseDirectory, "Storage", "StorageBridge.ps1"), "-Action", "worker" })
+        // Scripts come from resources embedded in this executable and are written to the
+        // administrator-only state directory; nothing is loaded from the install or user folders.
+        var script = BridgeScripts.Materialize(AppState.Bridge, AppState.EmbeddedScripts());
+        var psi = AppState.PowerShell();
+        psi.RedirectStandardInput = true;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        psi.StandardInputEncoding = new UTF8Encoding(false);
+        psi.StandardOutputEncoding = new UTF8Encoding(false);
+        psi.StandardErrorEncoding = new UTF8Encoding(false);
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Action", "worker" })
             psi.ArgumentList.Add(arg);
         return psi;
     }
@@ -146,8 +144,11 @@ public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider
         }
     }
 
-    private async Task<string> SendCommandAsync(string action, int disk, int partition, string value, string extra, CancellationToken cancellationToken, bool isWrite = false)
+    private async Task<string> SendCommandAsync(BridgeRequest request, CancellationToken cancellationToken, bool isWrite = false)
     {
+        var (action, disk, partition) = (request.Action, request.Disk, request.Partition);
+        if (BridgeCommand.Validate(request) is { } invalid)
+            throw new InvalidOperationException(invalid);
         await _workerLock.WaitAsync(cancellationToken);
         try
         {
@@ -159,9 +160,7 @@ public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider
                 worker.CurrentContext = isWrite ? $"RUN {action} disk={disk} partition={partition}" : $"READ {action} disk={disk} partition={partition}";
                 try
                 {
-                    var sanitizedValue = (value ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
-                    var sanitizedExtra = (extra ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
-                    await worker.Process.StandardInput.WriteLineAsync($"{id}\t{action}\t{disk}\t{partition}\t{sanitizedValue}\t{sanitizedExtra}".AsMemory(), cancellationToken);
+                    await worker.Process.StandardInput.WriteLineAsync(request.ToWireLine(id).AsMemory(), cancellationToken);
                     await worker.Process.StandardInput.FlushAsync(cancellationToken);
                     var beginMarker = $"@@BEGIN:{id}@@";
                     var okMarker = $"@@END:{id}:OK@@";
@@ -212,8 +211,8 @@ public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider
         }
     }
 
-    private string Run(string action, int disk = 0, int partition = 0, string value = "", string extra = "") =>
-        SendCommandAsync(action, disk, partition, value, extra, CancellationToken.None, isWrite: true).GetAwaiter().GetResult();
+    private string Run(BridgeRequest request) =>
+        SendCommandAsync(request, CancellationToken.None, isWrite: true).GetAwaiter().GetResult();
 
     public StorageSnapshot Read() => ReadAsync().GetAwaiter().GetResult();
     public StorageSnapshot ReadDisk(int disk, int partition = -1, ulong offset = 0) => PostWriteCoordinator()
@@ -224,27 +223,27 @@ public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider
     public Task<StorageSnapshot> ReadAsync(Action<string>? progress = null, CancellationToken cancellationToken = default) =>
         Coordinator().ReadAsync(progress, ReadLog, cancellationToken);
     public Task<string> QueryAsync(string action, int disk, int partition, CancellationToken cancellationToken) =>
-        SendCommandAsync(action, disk, partition, "", "", cancellationToken, isWrite: false);
-    public void Resize(int disk, int partition, ulong size) => Run("resize", disk, partition, size.ToString());
-    public int Create(int disk, ulong offset, ulong size) => int.Parse(Run("create", disk, 0, offset.ToString(), size.ToString()), System.Globalization.CultureInfo.InvariantCulture);
-    public void Format(int disk, int partition, FileSystemKind fileSystem) => Run("format", disk, partition, fileSystem == FileSystemKind.Ntfs ? "NTFS" : "exFAT");
-    public void SetLabel(int disk, int partition, string label) => Run("label", disk, partition, label);
-    public void SetLetter(int disk, int partition, char letter) => Run("letter", disk, partition, char.ToUpperInvariant(letter).ToString());
-    public bool IsLetterAvailable(char letter) => bool.Parse(Run("letter-free", value: char.ToUpperInvariant(letter).ToString()));
-    public void Delete(int disk, int partition) => Run("delete", disk, partition);
-    public string WinReInfo() => Run("recovery-info");
-    public ulong WinReImageSize(string location) => ulong.Parse(Run("winre-size", value: location), System.Globalization.CultureInfo.InvariantCulture);
-    public bool StandardRecoveryOnly(int disk, int partition) => bool.Parse(Run("recovery-standard", disk, partition));
-    public void DisableWinRe() => Run("recovery-disable");
-    public void StageWinReImage(int disk, int partition) => Run("recovery-stage", disk, partition);
-    public void EnableWinRe() => Run("recovery-enable");
+        SendCommandAsync(BridgeRequests.Query(action, disk, partition), cancellationToken, isWrite: false);
+    public void Resize(int disk, int partition, ulong size) => Run(BridgeRequests.Resize(disk, partition, size));
+    public int Create(int disk, ulong offset, ulong size) => int.Parse(Run(BridgeRequests.Create(disk, offset, size)), System.Globalization.CultureInfo.InvariantCulture);
+    public void Format(int disk, int partition, FileSystemKind fileSystem) => Run(BridgeRequests.Format(disk, partition, fileSystem));
+    public void SetLabel(int disk, int partition, string label) => Run(BridgeRequests.Label(disk, partition, label));
+    public void SetLetter(int disk, int partition, char letter) => Run(BridgeRequests.Letter(disk, partition, letter));
+    public bool IsLetterAvailable(char letter) => bool.Parse(Run(BridgeRequests.LetterFree(letter)));
+    public void Delete(int disk, int partition) => Run(BridgeRequests.Delete(disk, partition));
+    public string WinReInfo() => Run(BridgeRequests.WinReInfo());
+    public ulong WinReImageSize(string location) => ulong.Parse(Run(BridgeRequests.WinReImageSize(location)), System.Globalization.CultureInfo.InvariantCulture);
+    public bool StandardRecoveryOnly(int disk, int partition) => bool.Parse(Run(BridgeRequests.StandardRecoveryOnly(disk, partition)));
+    public void DisableWinRe() => Run(BridgeRequests.DisableWinRe());
+    public void StageWinReImage(int disk, int partition) => Run(BridgeRequests.StageWinReImage(disk, partition));
+    public void EnableWinRe() => Run(BridgeRequests.EnableWinRe());
     public void DeleteRecovery(int disk, int partition, ulong offset, ulong size, string diskIdentity) =>
-        Run("recovery-delete", disk, partition, $"{offset}:{size}", diskIdentity);
-    public int CreateRecovery(int disk, ulong offset, ulong size) => int.Parse(Run("recovery-create", disk, value: offset.ToString(), extra: size.ToString()), System.Globalization.CultureInfo.InvariantCulture);
-    public void PrepareRecovery(int disk, int partition) => Run("recovery-prepare", disk, partition);
-    public void RegisterRecovery(int disk, int partition) => Run("recovery-register", disk, partition);
-    public ScanResult Scan(int disk, int partition) => StorageJson.Deserialize<ScanResult>(Run("scan", disk, partition));
-    public string Repair(char letter, bool systemDrive) => Run(systemDrive ? "schedule" : "repair", value: char.ToUpperInvariant(letter).ToString());
+        Run(BridgeRequests.DeleteRecovery(disk, partition, offset, size, diskIdentity));
+    public int CreateRecovery(int disk, ulong offset, ulong size) => int.Parse(Run(BridgeRequests.CreateRecovery(disk, offset, size)), System.Globalization.CultureInfo.InvariantCulture);
+    public void PrepareRecovery(int disk, int partition) => Run(BridgeRequests.PrepareRecovery(disk, partition));
+    public void RegisterRecovery(int disk, int partition) => Run(BridgeRequests.RegisterRecovery(disk, partition));
+    public ScanResult Scan(int disk, int partition) => StorageJson.Deserialize<ScanResult>(Run(BridgeRequests.Scan(disk, partition)));
+    public string Repair(char letter, bool systemDrive) => Run(BridgeRequests.Repair(letter, systemDrive));
     public bool IsOnAcPower() => GetSystemPowerStatus(out var status) && status.ACLineStatus == 1;
 
     public VolumeProbe Probe(char letter)

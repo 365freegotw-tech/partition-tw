@@ -1,7 +1,10 @@
-﻿# Behavior tests against the production PowerShell guard; no disks are mounted or modified.
+﻿# Behavior tests against the production PowerShell guards; no disks are mounted or modified.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\src\PartitionTW.App\Storage\PartitionGuards.ps1')
 . (Join-Path $PSScriptRoot '..\src\PartitionTW.App\Storage\RecoverySafety.ps1')
-$originalSystemRoot = $env:SystemRoot
+# Tools are resolved through Get-SystemTool and the staged image through $script:SystemDirectory;
+# both are redirected to a temporary test tree here.
+function Get-SystemTool([string]$Name) { $Name }
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('PartitionTW-safety-' + [guid]::NewGuid())
 $script:enabled = $false
 $script:passed = 0
@@ -16,9 +19,93 @@ function Check([string]$Name, [bool]$Expected) {
   $script:passed++
   "PASS $Name"
 }
+function Check-Bridge([string]$Action, [string]$Disk, [string]$Partition, [string]$Value, [string]$Extra, [string]$ExpectedError = '') {
+  $actualError = ''
+  try { Assert-BridgeRequest $Action $Disk $Partition $Value $Extra }
+  catch { $actualError = $_.Exception.Message }
+  if ($actualError -ne $ExpectedError) { throw "FAIL bridge $Action expected='$ExpectedError' actual='$actualError'" }
+  $script:passed++
+}
+
 try {
-  $env:SystemRoot = Join-Path $testRoot 'Windows'
-  $stage = Join-Path $env:SystemRoot 'System32\Recovery'
+  $valid = @(
+    @('read-disks', -1, -1, '', ''),
+    @('read-disk', 0, -1, '', ''),
+    @('read-partitions', 0, -1, '', ''),
+    @('read-safety', 0, 0, '', ''),
+    @('read-volume', 0, 0, '', ''),
+    @('read-limits', 0, 0, '', ''),
+    @('read-letters', -1, -1, '', ''),
+    @('letter-free', -1, -1, 'Z', ''),
+    @('resize', 0, 3, '18446744073709551615', ''),
+    @('create', 0, -1, '1048576', '4294967296'),
+    @('format', 0, 4, 'NTFS', ''),
+    @('format', 0, 4, 'exFAT', ''),
+    @('label', 0, 4, ' 資料 Data_01 ', ''),
+    @('label', 0, 4, '', ''),
+    @('letter', 0, 4, 'E', ''),
+    @('delete', 0, 4, '', ''),
+    @('scan', 0, 4, '', ''),
+    @('schedule', -1, -1, 'C', ''),
+    @('repair', -1, -1, 'D', ''),
+    @('recovery-info', -1, -1, '', ''),
+    @('winre-size', -1, -1, '', ''),
+    @('winre-size', -1, -1, '\\?\globalroot\Device\HardDisk0\Partition4\Recovery\WindowsRE', ''),
+    @('recovery-standard', 0, 4, '', ''),
+    @('recovery-disable', -1, -1, '', ''),
+    @('recovery-stage', 0, 4, '', ''),
+    @('recovery-enable', -1, -1, '', ''),
+    @('recovery-delete', 0, 4, '1000:2000', ' Disk identity '),
+    @('recovery-create', 0, -1, '1048576', '1073741824'),
+    @('recovery-prepare', 0, 4, '', ''),
+    @('recovery-register', 1023, 1023, '', '')
+  )
+  foreach ($request in $valid) { Check-Bridge @request }
+  $actions = @($valid | ForEach-Object { $_[0] } | Sort-Object -Unique)
+  if ($actions.Count -ne 27 -or @(Compare-Object $actions @($script:BridgeTargets.Keys) -CaseSensitive).Count -ne 0) {
+    throw 'Bridge test cases must cover all actions'
+  }
+
+  $targetError = 'Disk or partition number does not match the action'
+  $numberError = 'Invalid disk or partition number'
+  $argumentError = 'Bridge request arguments rejected'
+  Check-Bridge 'read-disks' 0 -1 '' '' $targetError
+  Check-Bridge 'read-disk' 0 1 '' '' $targetError
+  Check-Bridge 'read-disk' 1024 -1 '' '' $targetError
+  Check-Bridge 'read-disk' -2 -1 '' '' $numberError
+  Check-Bridge 'read-disk' '' -1 '' '' $numberError
+  Check-Bridge 'read-disk' "0`n" -1 '' '' $numberError
+  Check-Bridge 'read-volume' 0 -1 '' '' $targetError
+  Check-Bridge 'read-limits' 0 1024 '' '' $targetError
+  Check-Bridge 'resize' 0 0 '1' '' $targetError
+  Check-Bridge 'resize' 0 -1 '1' '' $targetError
+  Check-Bridge 'create' 0 0 '1' '1' $targetError
+  Check-Bridge 'READ-DISKS' -1 -1 '' '' 'Unsupported bridge action'
+  Check-Bridge ('read-disks' + [char]0xad) -1 -1 '' '' 'Unsupported bridge action'
+  Check-Bridge 'read-letters' -1 -1 ' ' '' $argumentError
+  Check-Bridge 'resize' 0 3 '0' '' $argumentError
+  Check-Bridge 'resize' 0 3 '18446744073709551616' '' $argumentError
+  Check-Bridge 'resize' 0 3 "1`n" '' $argumentError
+  Check-Bridge 'create' 0 -1 '1' '0' $argumentError
+  Check-Bridge 'schedule' -1 -1 'C & unexpected' '' $argumentError
+  Check-Bridge 'letter' 0 4 "E`n" '' $argumentError
+  Check-Bridge 'format' 0 4 'ntfs' '' $argumentError
+  Check-Bridge 'format' 0 4 ('NTFS' + [char]0xad) '' $argumentError
+  Check-Bridge 'label' 0 4 ('data' + [char]0x85) '' $argumentError
+  Check-Bridge 'label' 0 4 'a"b' '' $argumentError
+  Check-Bridge 'label' 0 4 ('x' * 33) '' $argumentError
+  Check-Bridge 'winre-size' -1 -1 'C:\Users\Public\winre' '' $argumentError
+  Check-Bridge 'winre-size' -1 -1 ("\\?\GLOBALROOT\device\harddisk0\partition4\Recovery\WindowsRE" + [char]10) '' $argumentError
+  Check-Bridge 'scan' 0 4 '' '/f' $argumentError
+  Check-Bridge 'recovery-delete' 0 4 '0:2000' 'disk' $argumentError
+  Check-Bridge 'recovery-delete' 0 4 '1000:18446744073709551616' 'disk' $argumentError
+  Check-Bridge 'recovery-delete' 0 4 '1000:2000' ([string][char]0x2003) $argumentError
+  Check-Bridge 'recovery-delete' 0 4 '1000:2000' ('disk' + [char]0x85) $argumentError
+  Check-Bridge 'recovery-delete' 0 4 '1000:2000' ('x' * 513) $argumentError
+  "PASS bridge requests ($script:passed cases, $($actions.Count) actions)"
+
+  $script:SystemDirectory = Join-Path $testRoot 'Windows\System32'
+  $stage = Join-Path $script:SystemDirectory 'Recovery'
   $volume = Join-Path $testRoot 'volume'
   $folder = Join-Path $volume 'Recovery\WindowsRE'
   New-Item -ItemType Directory $stage,$folder -Force | Out-Null
@@ -55,13 +142,14 @@ try {
   Check 'directory named winre.wim' $false
   Remove-Item (Join-Path $folder 'winre.wim') -Force
   Remove-Item $folder -Recurse -Force
-  New-Item -ItemType Junction -Path $folder -Target $stage | Out-Null
-  Check 'WindowsRE junction' $false
-  # Remove the junction itself, without traversing its target.
+  $linkType = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'Junction' } else { 'SymbolicLink' }
+  New-Item -ItemType $linkType -Path $folder -Target $stage | Out-Null
+  Check 'WindowsRE reparse point' $false
+  # Remove the link itself, without traversing its target.
   [IO.Directory]::Delete($folder)
   "Passed: $script:passed; Failed: 0"
 } finally {
-  $env:SystemRoot = $originalSystemRoot
+  Remove-Item function:Get-SystemTool
   Remove-Item $testRoot -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item function:reagentc.exe
 }

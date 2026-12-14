@@ -18,6 +18,8 @@ jobs:
         run: dotnet build PartitionTW.slnx -c Release
       - name: Test
         run: dotnet test tests/PartitionTW.Tests -c Release --no-build
+      - name: Test NTFS state protection (elevated runner)
+        run: dotnet test tests/PartitionTW.Windows.Tests -c Release --no-build
       - name: Publish
         shell: bash
         run: bash build/publish.sh

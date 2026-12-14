@@ -1,6 +1,7 @@
 ﻿param([ValidateSet('worker','read-disks','read-disk','read-partitions','read-safety','read-volume','read-limits','read-letters','letter-free','resize','create','format','label','letter','delete','scan','schedule','repair','recovery-info','winre-size','recovery-standard','recovery-disable','recovery-stage','recovery-enable','recovery-delete','recovery-create','recovery-prepare','recovery-register')][string]$Action,
       [string]$DiskNumber, [string]$PartitionNumber, [string]$Value, [string]$Extra)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'PartitionGuards.ps1')
 . (Join-Path $PSScriptRoot 'RecoverySafety.ps1')
 function Invoke-Observed([string]$Name, [scriptblock]$Body) {
   $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -13,13 +14,15 @@ function Invoke-Observed([string]$Name, [scriptblock]$Body) {
 function Invoke-TemporaryPartitionPath([int]$Disk, [int]$Partition, [scriptblock]$Body) {
   $p = Get-Partition -DiskNumber $Disk -PartitionNumber $Partition -ErrorAction Stop
   if (([string]$p.DriveLetter).Trim([char]0, ' ') -match '^[A-Za-z]$') { throw 'Recovery partition unexpectedly has a drive letter' }
-  $parent = Join-Path $env:ProgramData 'PartitionTW'
-  New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop | Out-Null
+  # Temporary mount folders live in the administrator-only state directory prepared by the app.
+  $parent = Join-Path (Split-Path -Parent $PSScriptRoot) 'mount'
+  Assert-NotRedirected $parent
   $mount = Join-Path $parent "RecoveryMount-$Disk-$Partition"
   New-Item -ItemType Directory -Path $mount -Force -ErrorAction Stop | Out-Null
   $access = "$mount\"
   $attached = @($p.AccessPaths | Where-Object { $_.TrimEnd([char]92) -eq $mount }).Count -gt 0
   if (-not $attached) {
+    Assert-NotRedirected $mount
     if (@(Get-ChildItem -LiteralPath $mount -Force -ErrorAction Stop).Count -gt 0) { throw 'Recovery mount directory is occupied' }
     Add-PartitionAccessPath -DiskNumber $Disk -PartitionNumber $Partition -AccessPath $access -ErrorAction Stop | Out-Null
   }
@@ -114,27 +117,50 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
       $assigned = @(Invoke-Observed 'Get-CimInstance Win32_Volume' { Get-CimInstance Win32_Volume -Filter "DriveLetter = '$($Value.ToUpperInvariant()):'" -ErrorAction Stop })
       ($assigned.Count -eq 0).ToString().ToLowerInvariant()
     }
-    'resize' { Resize-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -Size ([UInt64]$Value) -Confirm:$false -ErrorAction Stop | Out-Null }
-    'create' { $new = New-Partition -DiskNumber ([int]$DiskNumber) -Offset ([UInt64]$Value) -Size ([UInt64]$Extra) -ErrorAction Stop; [string][int]$new.PartitionNumber }
+    'resize' {
+      $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
+      Assert-DataPartition $p -AllowWindows
+      if (([string]$p.DriveLetter).Trim([char]0, ' ') -notmatch '^[A-Za-z]$') { throw 'Resize requires a lettered data volume' }
+      Resize-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -Size ([UInt64]$Value) -Confirm:$false -ErrorAction Stop | Out-Null
+    }
+    'create' {
+      $new = New-Partition -DiskNumber ([int]$DiskNumber) -Offset ([UInt64]$Value) -Size ([UInt64]$Extra) -ErrorAction Stop
+      Set-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$new.PartitionNumber) -NoDefaultDriveLetter $false -ErrorAction SilentlyContinue | Out-Null
+      [string][int]$new.PartitionNumber
+    }
     'format' {
       $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
+      Assert-DataPartition $p
+      $letter = ([string]$p.DriveLetter).Trim([char]0, ' ').ToUpperInvariant()
+      if ($letter -match '^[A-Z]$') {
+        if (Test-VolumeEncrypted $letter) { throw 'BitLocker volume cannot be formatted' }
+      } else {
+        $existing = $null
+        try { $existing = $p | Get-Volume -ErrorAction Stop } catch { }
+        if ($null -ne $existing -and $existing.FileSystem -and $existing.FileSystem -notin @('RAW', 'Unknown')) { throw 'Unlettered volume already has a file system' }
+      }
       Format-Volume -Partition $p -FileSystem $Value -Confirm:$false -ErrorAction Stop | Out-Null
     }
     'label' {
       $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
+      Assert-DataPartition $p
       $v = $p | Get-Volume -ErrorAction Stop
       Set-Volume -InputObject $v -NewFileSystemLabel $Value -ErrorAction Stop | Out-Null
     }
-    'letter' { Add-PartitionAccessPath -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -AccessPath "$Value`:" -ErrorAction Stop | Out-Null }
+    'letter' {
+      $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
+      Assert-DataPartition $p
+      Add-PartitionAccessPath -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -AccessPath "$Value`:" -ErrorAction Stop | Out-Null
+    }
     'delete' { & (Join-Path $PSScriptRoot 'DeleteService.ps1') -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) }
     'recovery-info' {
-      $result = & reagentc.exe /info 2>&1 | Out-String
+      $result = & (Get-SystemTool 'reagentc.exe') /info 2>&1 | Out-String
       if ($LASTEXITCODE -ne 0) { throw $result }
       $result.Trim()
     }
     'winre-size' {
       if ([string]::IsNullOrWhiteSpace($Value)) {
-        $path = Join-Path $env:SystemRoot 'System32\Recovery\winre.wim'
+        $path = Join-Path $script:SystemDirectory 'Recovery\winre.wim'
         $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
         if ($item.PSIsContainer) { throw 'winre.wim is missing' }
         [string][UInt64]$item.Length
@@ -157,12 +183,13 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
       }
     }
     'recovery-disable' {
-      $result = & reagentc.exe /disable 2>&1 | Out-String
+      $result = & (Get-SystemTool 'reagentc.exe') /disable 2>&1 | Out-String
       if ($LASTEXITCODE -ne 0) { throw $result }
       $result.Trim()
     }
     'recovery-stage' {
-      $staged = Join-Path $env:SystemRoot 'System32\Recovery\winre.wim'
+      $staged = Join-Path $script:SystemDirectory 'Recovery\winre.wim'
+      Assert-NotRedirected (Split-Path -Parent $staged)
       if (-not (Test-Path -LiteralPath $staged -PathType Leaf)) {
         $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
         if (([string]$p.GptType).Trim('{}') -ne 'de94bba4-06d1-4d40-a16a-bfd50179d6ac' -and [int]$p.MbrType -ne 39) { throw 'Image staging requires the original recovery partition' }
@@ -180,7 +207,7 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
       }
     }
     'recovery-enable' {
-      $result = & reagentc.exe /enable 2>&1 | Out-String
+      $result = & (Get-SystemTool 'reagentc.exe') /enable 2>&1 | Out-String
       if ($LASTEXITCODE -ne 0) { throw $result }
       $result.Trim()
     }
@@ -196,6 +223,8 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
     'recovery-prepare' {
       $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
       if (([string]$p.DriveLetter).Trim([char]0, ' ') -match '^[A-Za-z]$' -or [UInt64]$p.Size -lt 1GB) { throw 'New recovery geometry is unsafe' }
+      $prepareType = ([string]$p.GptType).Trim('{}')
+      if ($p.IsBoot -or $p.IsSystem -or $p.IsActive -or ($prepareType -and $prepareType -notin @('ebd0a0a2-b9e5-4433-87c0-68b6b72699c7', 'de94bba4-06d1-4d40-a16a-bfd50179d6ac')) -or (-not $prepareType -and [int]$p.MbrType -notin @(7, 39))) { throw 'New recovery partition type is unexpected' }
       $v = $null
       try { $v = $p | Get-Volume -ErrorAction Stop } catch { }
       if ($null -ne $v -and $v.FileSystem -and $v.FileSystem -notin @('NTFS', 'RAW', 'Unknown')) { throw 'New recovery partition has a different file system' }
@@ -207,14 +236,14 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
       $p = Get-Partition -DiskNumber ([int]$DiskNumber) -PartitionNumber ([int]$PartitionNumber) -ErrorAction Stop
       $isRecovery = ([string]$p.GptType).Trim('{}') -eq 'de94bba4-06d1-4d40-a16a-bfd50179d6ac' -or [int]$p.MbrType -eq 39
       if (-not $isRecovery -or ([string]$p.DriveLetter).Trim([char]0, ' ') -match '^[A-Za-z]$') { throw 'Recovery partition identity changed' }
-      $staged = Join-Path $env:SystemRoot 'System32\Recovery\winre.wim'
+      $staged = Join-Path $script:SystemDirectory 'Recovery\winre.wim'
       if (-not (Test-Path -LiteralPath $staged -PathType Leaf)) { throw 'Staged winre.wim is missing' }
       Invoke-TemporaryPartitionPath ([int]$DiskNumber) ([int]$PartitionNumber) {
         param($root)
         $folder = Join-Path $root 'Recovery\WindowsRE'
         New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
         Copy-Item -LiteralPath $staged -Destination (Join-Path $folder 'winre.wim') -Force -ErrorAction Stop
-        $result = & reagentc.exe /setreimage /path $folder 2>&1 | Out-String
+        $result = & (Get-SystemTool 'reagentc.exe') /setreimage /path $folder 2>&1 | Out-String
         if ($LASTEXITCODE -ne 0) { throw $result }
         $result.Trim()
       }
@@ -227,7 +256,8 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
       @{ Disk = [int]$DiskNumber; Partition = [int]$PartitionNumber; Letter = if ($p.DriveLetter) { [string]$p.DriveLetter } else { $null }; HasErrors = [bool]($result.Trim() -ne 'NoErrorsFound'); Message = $result.Trim() } | ConvertTo-Json -Compress
     }
     'schedule' {
-      $output = cmd.exe /c "echo Y|chkdsk $Value`: /f" 2>&1 | Out-String
+      # Answers chkdsk's "schedule at next restart" prompt through stdin; no command shell is involved.
+      $output = 'Y' | & (Get-SystemTool 'chkdsk.exe') "$Value`:" '/f' 2>&1 | Out-String
       if ($LASTEXITCODE -gt 1) { throw $output }
       $output.Trim()
     }
@@ -245,12 +275,11 @@ try {
       if ([string]::IsNullOrWhiteSpace($line)) { continue }
       $parts = $line -split "`t", 6
       $id = $parts[0]
-      $act = if ($parts.Length -gt 1) { $parts[1] } else { '' }
-      $disk = if ($parts.Length -gt 2) { $parts[2] } else { '0' }
-      $part = if ($parts.Length -gt 3) { $parts[3] } else { '0' }
-      $val = if ($parts.Length -gt 4) { $parts[4] } else { '' }
-      $ext = if ($parts.Length -gt 5) { $parts[5] } else { '' }
+      if ($id -notmatch '^[0-9]{1,10}\z') { continue }
       try {
+        if ($parts.Length -ne 6) { throw 'Bridge request must contain six fields' }
+        $id, $act, $disk, $part, $val, $ext = $parts
+        Assert-BridgeRequest $act $disk $part $val $ext
         $res = @(Invoke-BridgeAction -Action $act -DiskNumber $disk -PartitionNumber $part -Value $val -Extra $ext) -join "`n"
         [Console]::Out.WriteLine("@@BEGIN:$id@@")
         if (-not [string]::IsNullOrEmpty($res)) { [Console]::Out.WriteLine($res.Trim()) }
@@ -266,6 +295,7 @@ try {
     }
     exit 0
   }
+  Assert-BridgeRequest $Action $DiskNumber $PartitionNumber $Value $Extra
   if ($Action -notin @('read-disks', 'read-letters')) { Invoke-Observed 'Import-Module Storage' { Import-Module Storage -ErrorAction Stop } | Out-Null }
   Invoke-BridgeAction -Action $Action -DiskNumber $DiskNumber -PartitionNumber $PartitionNumber -Value $Value -Extra $Extra
 } catch {

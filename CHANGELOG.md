@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2
+
+- 續做紀錄、搬移日誌、暫存磁碟區塊、操作紀錄與內建指令檔，統一放在 `%ProgramData%\PartitionTWState`。資料夾建立時即停用權限繼承，只允許 Administrators 與 SYSTEM；每次讀寫前都會核對擁有者、權限、連結（symlink／junction）與硬式連結，不符合就移開或拒絕使用。
+- 不再讀取舊版放在 `%LOCALAPPDATA%\PartitionTW` 的續做紀錄；v0.3.1 放在 `%ProgramData%\PartitionTW\merge` 的合併紀錄，確認由系統管理員建立且一般使用者無法修改後自動移入新資料夾。
+- PowerShell 指令檔改為內建在執行檔中，執行前寫入受保護資料夾並核對內容。`powershell.exe`、`reagentc.exe`、`chkdsk.exe` 一律從 Windows 系統資料夾啟動，子程序使用重建的環境變數；所有磁碟指令參數在程式與指令檔兩端都依白名單檢查。
+- 格式化、刪除、調整大小、設定標籤與代號前，指令檔會再次確認目標是基本資料分割區，且不是 EFI、MSR、復原、OEM、系統或 BitLocker 磁碟區。
+- 同一時間只能執行一個程式視窗，避免介面與續做指令同時處理同一個操作。
+
 ## 0.3.1
 
 - 修正 Windows 10 合併時，復原環境已搬回 Windows 系統目錄，卻因原目錄消失而中止的問題。含有額外檔案的復原分割區仍會被擋下。

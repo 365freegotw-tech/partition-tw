@@ -262,12 +262,61 @@ internal static class L
         ["無法確認目前 Windows 系統槽。"]="The running Windows drive could not be identified.",
         ["復原分割區重建暫停；請查看上方狀態並選擇繼續或重新啟用。"]="Recovery rebuild paused. Review the state above and choose Continue or Re-enable.",
 
+        ["不支援的磁碟指令。"]="Unsupported disk command.",
+        ["磁碟或分割區編號不符合此指令的規則。"]="The disk or partition number is invalid for this command.",
+        ["磁碟指令參數不符合規則，已拒絕執行。"]="The disk command arguments are invalid and were rejected.",
+        ["磁碟指令檔寫入後內容不符，已停止。"]="The disk command script did not match after it was written. Stopped.",
+        ["程式內建的磁碟指令檔不完整。"]="The built-in disk command scripts are incomplete.",
+        ["系統資料夾路徑無法確認。"]="The Windows system folder could not be verified.",
+        ["找不到檔案"]="file not found",
+        ["找不到資料夾"]="folder not found",
+        ["擁有者不是系統管理員群組或 SYSTEM"]="the owner is not the Administrators group or SYSTEM",
+        ["是重新導向的連結，不是一般資料夾或檔案"]="it is a redirecting link, not a regular folder or file",
+        ["檔案有多個硬式連結"]="the file has more than one hard link",
+        ["權限允許一般使用者修改"]="the permissions let standard users modify it",
+        ["權限允許一般使用者存取"]="the permissions let standard users access it",
+        ["權限資訊無法判讀"]="the permissions could not be read",
+        ["沒有停用權限繼承"]="permission inheritance is not disabled",
+        ["無法建立受保護的狀態資料夾。"]="The protected state folder could not be created.",
+        ["狀態檔名稱不符合規則。"]="The state file name is invalid.",
+        ["狀態資料夾路徑必須是完整路徑。"]="The state folder path must be a full path.",
+        ["預期是檔案，實際是資料夾"]="a folder was found where a file was expected",
+        ["預期是資料夾，實際是檔案"]="a file was found where a folder was expected",
+        ["安全描述元無法建立。"]="The security settings could not be prepared.",
+        ["狀態檔無法刪除。"]="The state file could not be deleted.",
+        ["狀態檔無法寫入。"]="The state file could not be written.",
+        ["狀態檔無法更新，請重新開機後繼續。"]="The state file could not be updated. Restart Windows and continue.",
+        ["狀態資料夾無法移開。"]="The state folder could not be moved aside.",
+        ["狀態資料屬性無法讀取。"]="The state file attributes could not be read.",
+        ["狀態資料權限無法讀取。"]="The state file permissions could not be read.",
+        ["狀態資料無法開啟。"]="The state file could not be opened.",
+        ["暫存與續做資料夾無法使用，已停止磁碟操作。"]="The protected state folder is unavailable. Disk operations are disabled.",
+        ["舊版留下的未完成操作紀錄存放在一般帳號可修改的位置，基於安全不會自動續做。請重新整理並確認磁碟狀態後再操作。"]="An unfinished-operation record from an older version is stored where standard accounts can modify it, so it will not be resumed. Refresh and check the disk layout before continuing.",
+        ["PartitionTW 已經在執行中，請先關閉另一個視窗。"]="PartitionTW is already running. Close the other window first.",
+        ["舊版未完成合併紀錄無法讀取，不會自動續做。"]="The unfinished merge from an older version could not be read and will not be resumed.",
+        ["沒有待續做的合併操作。"]="There is no merge to resume.",
+        ["找不到 Windows PowerShell。"]="Windows PowerShell was not found.",
+        ["磁碟代號不符合規則。"]="The drive letter is invalid.",
+        ["狀態資料夾安全檢查未通過"]="The state folder failed its security check",
+        ["狀態檔安全檢查未通過"]="A state file failed its security check",
+        ["舊版未完成合併紀錄的資料夾安全檢查未通過"]="The folder of an older unfinished merge failed its security check",
+        ["舊版未完成合併紀錄的檔案安全檢查未通過"]="The file of an older unfinished merge failed its security check",
+        ["舊版搬移紀錄的資料夾安全檢查未通過"]="The folder of an older move journal failed its security check",
+        ["舊版搬移紀錄的檔案安全檢查未通過"]="The file of an older move journal failed its security check",
+        ["，已停止讀寫。"]="; reading and writing stopped.",
+        ["，已拒絕讀取。"]="; reading was refused.",
+        ["，已拒絕覆寫。"]="; overwriting was refused.",
+        ["，已拒絕寫入。"]="; writing was refused.",
+        ["，不會自動續做。"]="; it will not be resumed automatically.",
+        ["，且無法移開。請以系統管理員身分刪除該資料夾後再開啟本程式。"]=" and could not be moved aside. Delete that folder as an administrator, then open this app again.",
     };
     public static string T(string zh)
     {
         if (!English) return zh;
         if (En.TryGetValue(zh, out var en)) return en;
         if (zh.Contains('\n')) return string.Join("\n", zh.Split('\n').Select(T));
+        var security = System.Text.RegularExpressions.Regex.Match(zh, "^(.+?安全檢查未通過)（(.+?)）(.*)$");
+        if (security.Success) return $"{T(security.Groups[1].Value)} ({T(security.Groups[2].Value)}){T(security.Groups[3].Value)}";
         const string lockSuffix = " 槽正在被其他程式使用，請關閉後再試。";
         if (zh.Length == lockSuffix.Length + 1 && zh.EndsWith(lockSuffix, StringComparison.Ordinal))
             return F("{0} 槽正在被其他程式使用，請關閉後再試。", zh[0]);

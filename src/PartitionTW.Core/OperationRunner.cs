@@ -77,7 +77,7 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
             var source = current.Partitions.SingleOrDefault(x => x.DiskNumber == request.DiskNumber && x.Number == request.SourcePartition)
                 ?? throw new InvalidOperationException("找不到原分割區。");
             if (source.Offset != pending.SourceOffset || source.Letter != pending.SourceLetter || source.ProbeError is not null ||
-                source.IsDirty || source.IsEncrypted || source.DirtyError is not null || source.IsPageFile ||
+                source.IsDirty || source.IsEncrypted || source.DirtyError is not null || (source.IsPageFile && !PartitionRules.IsWindows(source, systemDrive)) ||
                 !source.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase) || disk.IsOffline || disk.IsReadOnly || disk.IsDynamic || disk.IsStorageSpaces || disk.IsRaid)
                 throw new InvalidOperationException("來源分割區或磁碟狀態已變更，無法安全繼續。");
             if (source.Size == pending.OriginalSize)
@@ -128,7 +128,7 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 created = current.Partitions.SingleOrDefault(x => x.DiskNumber == request.DiskNumber && x.Number == number && x.Offset == offset && x.Size == request.Bytes)
                     ?? throw new InvalidOperationException("新分割區讀回狀態不符。");
             }
-            if (PartitionRules.IsProtected(created) || created.IsBoot || created.IsEncrypted || created.ProbeError is not null ||
+            if (PartitionRules.IsProtected(created with { NoDefaultDriveLetter = false }) || created.IsBoot || created.IsEncrypted || created.ProbeError is not null ||
                 created.FileSystem is not ("" or "RAW" or "Unknown" or "NTFS" or "exFAT"))
                 throw new InvalidOperationException("新槽狀態無法安全確認。");
             var expectedFs = request.FileSystem == FileSystemKind.Ntfs ? "NTFS" : "exFAT";
@@ -283,7 +283,7 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 return Stop("建立新槽後來源起點 Offset 改變。");
             if (source is not null && current.Partitions.Single(x => x.DiskNumber == source.DiskNumber && x.Number == source.Number) is { IsDirty: true } or { IsEncrypted: true })
                 return Stop("壓縮後來源槽的安全狀態已變更。");
-            if (created.Length != 1 || PartitionRules.IsProtected(created[0]) || created[0].IsBoot || created[0].IsEncrypted || created[0].Letter.HasValue ||
+            if (created.Length != 1 || PartitionRules.IsProtected(created[0] with { NoDefaultDriveLetter = false }) || created[0].IsBoot || created[0].IsEncrypted || created[0].Letter.HasValue ||
                 !string.IsNullOrEmpty(created[0].FileSystem) && !created[0].FileSystem.Equals("RAW", StringComparison.OrdinalIgnoreCase) && !created[0].FileSystem.Equals("Unknown", StringComparison.OrdinalIgnoreCase)) return Stop("新分割區讀回狀態不符，未進行格式化。");
             var number = created[0].Number;
             progress?.Invoke("格式化新分割區");
