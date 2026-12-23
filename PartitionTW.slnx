@@ -1,7 +1,9 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/PartitionTW.App/PartitionTW.App.csproj" />
+    <Project Path="src/PartitionTW.Platform.Read/PartitionTW.Platform.Read.csproj" />
     <Project Path="src/PartitionTW.Core/PartitionTW.Core.csproj" />
+    <Project Path="src/PartitionTW.Worker/PartitionTW.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/PartitionTW.Tests/PartitionTW.Tests.csproj" />

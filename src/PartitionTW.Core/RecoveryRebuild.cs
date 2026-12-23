@@ -20,9 +20,15 @@ public interface IRecoveryProvider
 {
     string WinReInfo();
     ulong WinReImageSize(string location); // Empty location means the staged image in the running Windows directory.
+    // SHA-256 (hex) of winre.wim at the same locations as WinReImageSize.
+    string WinReImageSha256(string location);
     bool StandardRecoveryOnly(int disk, int partition);
     void DisableWinRe();
     void StageWinReImage(int disk, int partition);
+    // Forces the staged winre.wim and the system volume's file system metadata to physical disk (Win32
+    // FlushFileBuffers). Called before the old recovery partition is deleted; throws when the flush fails.
+    // Returns a short description for the log, such as "volume=C: file=flushed".
+    string FlushStagedWinRe();
     void EnableWinRe();
     void DeleteRecovery(int disk, int partition, ulong offset, ulong size, string diskIdentity);
     int CreateRecovery(int disk, ulong offset, ulong size);
@@ -32,8 +38,8 @@ public interface IRecoveryProvider
 
 public sealed record RecoveryPlan(OperationRequest Request, int RecoveryPartition, ulong RecoveryOffset, ulong RecoverySize,
     ulong NewRecoveryOffset, ulong NewRecoverySize, ulong SourceOffset, ulong SourceSize, string DiskIdentity,
-    int WindowsDisk, int WindowsPartition, ulong ImageBytes = 0);
-public sealed record PendingRecovery(RecoveryPlan Plan, string Stage, int? CreatedPartition = null, string? Failure = null);
+    int WindowsDisk, int WindowsPartition, ulong ImageBytes = 0, string? ImageSha256 = null);
+public sealed record PendingRecovery(RecoveryPlan Plan, string Stage, int? CreatedPartition = null, string? Failure = null, string? FailureCode = null);
 public interface IPendingRecoveryStore
 {
     PendingRecovery? Load();
@@ -104,9 +110,13 @@ public static class RecoveryRebuild
         return true;
     }
 
-    public static string Preflight(StorageSnapshot snapshot, RecoveryPlan plan, IRecoveryProvider provider, char? systemDrive, out ulong imageSize)
+    public static string Preflight(StorageSnapshot snapshot, RecoveryPlan plan, IRecoveryProvider provider, char? systemDrive, out ulong imageSize) =>
+        Preflight(snapshot, plan, provider, systemDrive, out imageSize, out _);
+
+    public static string Preflight(StorageSnapshot snapshot, RecoveryPlan plan, IRecoveryProvider provider, char? systemDrive, out ulong imageSize, out string? imageSha256)
     {
         imageSize = 0;
+        imageSha256 = null;
         var info = WinReInfo.Parse(provider.WinReInfo());
         if (info.Enabled && !info.PointsTo(plan.Request.DiskNumber, plan.RecoveryPartition))
             return "目前 Windows 的 WinRE 不在此復原分割區；不能修改其他 Windows 的復原分割區。";
@@ -122,6 +132,8 @@ public static class RecoveryRebuild
         var system = snapshot.Partitions.SingleOrDefault(x => PartitionRules.IsWindows(x, systemDrive) && x.Letter == systemDrive);
         if (system is null || system.IsEncrypted || system.FreeBytes < imageSize + 100 * PartitionRules.MiB)
             return "目前 Windows 系統槽可用空間不足，或 BitLocker 狀態不安全；無法暫放 winre.wim。";
+        imageSha256 = WinReImage.Normalize(provider.WinReImageSha256(info.Enabled ? info.Location : ""));
+        if (imageSha256 is null) return "無法計算 winre.wim 的雜湊，已停止。";
         return "";
     }
 }

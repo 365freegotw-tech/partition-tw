@@ -1,7 +1,7 @@
 name: Build
 on:
   push:
-    branches: [master]
+    branches: [main, master]
     tags: ['v*']
   pull_request:
 jobs:
@@ -17,12 +17,29 @@ jobs:
       - name: Build
         run: dotnet build PartitionTW.slnx -c Release
       - name: Test
-        run: dotnet test tests/PartitionTW.Tests -c Release --no-build
+        run: dotnet test tests/PartitionTW.Tests -c Release --no-build --logger "trx;LogFileName=partitiontw-tests.trx" --results-directory publish/test-results
       - name: Test NTFS state protection (elevated runner)
         run: dotnet test tests/PartitionTW.Windows.Tests -c Release --no-build
+      - name: Test PowerShell storage guards
+        shell: powershell
+        run: ./tests/RecoverySafety.Tests.ps1
       - name: Publish
         shell: bash
         run: bash build/publish.sh
+      - name: Verify execution levels and portable payload
+        shell: pwsh
+        run: ./scripts/verify-security.ps1 -PackageDir publish/PartitionTW
+      - name: Summarize automated tests
+        shell: pwsh
+        run: |
+          [xml]$trx = Get-Content publish/test-results/partitiontw-tests.trx -Raw
+          $counts = $trx.TestRun.ResultSummary.Counters
+          "PartitionTW tests — $($counts.passed) passed, $($counts.failed) failed, $($counts.notExecuted) skipped." >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PartitionTW-test-results
+          path: publish/test-results/*.trx
       - uses: actions/upload-artifact@v4
         with:
           name: PartitionTW-win-x64

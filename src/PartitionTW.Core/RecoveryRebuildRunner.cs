@@ -2,6 +2,25 @@ namespace PartitionTW.Core;
 
 public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryProvider recovery, IPendingRecoveryStore store, char? systemDrive, IVolumeProbe? probe = null)
 {
+    internal IFaultPoint? Faults { get; set; }
+    public Action<string>? Log { get; init; }
+
+    // §5.6 case 1 only: a recovery rebuild in progress is never abandoned while its disk is present.
+    public static AbandonDecision CheckAbandon(PendingRecovery pending, StorageSnapshot all) =>
+        all.Disks.Any(x => !string.IsNullOrWhiteSpace(x.Identity) && string.Equals(x.Identity, pending.Plan.DiskIdentity, StringComparison.OrdinalIgnoreCase))
+            ? AbandonDecision.Deny("復原分割區重建尚未完成，不能放棄。請按「檢查並繼續」或「只重試啟用 WinRE」。")
+            : all.Disks.Any(x => x.ProbeError is not null || string.IsNullOrWhiteSpace(x.Identity))
+                ? AbandonDecision.Deny("無法確認所有磁碟的識別碼，不能放棄。請重新掃描。")
+                : AbandonDecision.Allow(AbandonCase.DiskMissing);
+
+    public RunResult Abandon(PendingRecovery pending, StorageSnapshot all)
+    {
+        var decision = CheckAbandon(pending, all);
+        if (!decision.Allowed) return new(false, decision.Reason, all, Incomplete: true);
+        store.Clear();
+        return new(true, "已放棄未完成的復原分割區紀錄。", all);
+    }
+
     public RunResult Start(StorageSnapshot snapshot, OperationRequest request, Confirmation confirmation, Action<string>? progress = null)
     {
         if (!request.RebuildRecovery || !confirmation.BackedUp || store.Load() is not null)
@@ -9,12 +28,14 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
         if (!RecoveryRebuild.TryGeometry(snapshot, request, systemDrive, out var plan, out var reason)) return new(false, reason, snapshot);
         if (!storage.IsOnAcPower()) return new(false, "請接上電源後再繼續。", snapshot);
         ulong imageBytes;
-        try { reason = RecoveryRebuild.Preflight(snapshot, plan!, recovery, systemDrive, out imageBytes); }
-        catch (Exception ex) { return new(false, ex.Message, snapshot); }
+        string? imageSha;
+        try { reason = RecoveryRebuild.Preflight(snapshot, plan!, recovery, systemDrive, out imageBytes, out imageSha); }
+        catch (Exception ex) when (!FaultPoints.IsSimulated(ex)) { return new(false, ex.Message, snapshot); }
         if (reason.Length > 0) return new(false, reason, snapshot);
-        plan = plan! with { ImageBytes = imageBytes };
+        plan = plan! with { ImageBytes = imageBytes, ImageSha256 = imageSha };
         var pending = new PendingRecovery(plan, "Planned");
         store.Save(pending);
+        Faults?.Hit("recovery.after-planned-save");
         return Continue(pending, false, progress);
     }
 
@@ -30,7 +51,7 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
             try { scans.Add(storage.Scan(request.DiskNumber, partition)); }
             catch (Exception ex) { scans.Add(new(request.DiskNumber, partition, letter, false, $"唯讀檢查無法完成：{ex.Message}")); }
         }
-        void Save(string stage, int? number = null) { pending = pending with { Stage = stage, CreatedPartition = number ?? pending.CreatedPartition, Failure = null }; store.Save(pending); progress?.Invoke(stage); }
+        void Save(string stage, int? number = null) { pending = pending with { Stage = stage, CreatedPartition = number ?? pending.CreatedPartition, Failure = null, FailureCode = null }; store.Save(pending); progress?.Invoke(stage); }
         StorageSnapshot Read()
         {
             var state = storage.ReadDisk(request.DiskNumber);
@@ -84,7 +105,12 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
             if (enableOnly)
             {
                 var before = WinReInfo.Parse(recovery.WinReInfo());
-                if (!before.Enabled) { recovery.EnableWinRe(); Save("EnableOnly"); }
+                if (!before.Enabled)
+                {
+                    // Without the old recovery partition, the staged copy is the image reagentc would enable.
+                    if (old is null) WinReImage.VerifyStagedBeforeUse(recovery, plan.ImageBytes, plan.ImageSha256);
+                    recovery.EnableWinRe(); Save("EnableOnly");
+                }
                 var after = WinReInfo.Parse(recovery.WinReInfo());
                 if (!after.Enabled) throw new InvalidOperationException("無法重新啟用 Windows 復原環境。");
                 if (old is not null && after.PointsTo(request.DiskNumber, old.Number))
@@ -106,6 +132,7 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
                     throw new InvalidOperationException("目前 WinRE 指向其他分割區，不能繼續。");
                 restoreWinRe = true;
                 Save("Disabling"); recovery.DisableWinRe();
+                Faults?.Hit("recovery.after-disable");
                 info = WinReInfo.Parse(recovery.WinReInfo());
                 if (info.Enabled) throw new InvalidOperationException("Windows 復原環境仍處於啟用狀態。");
             }
@@ -116,14 +143,20 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
             {
                 Save("Staging");
                 recovery.StageWinReImage(request.DiskNumber, old.Number);
+                Faults?.Hit("recovery.after-stage");
             }
-            if (recovery.WinReImageSize("") != plan.ImageBytes) throw new InvalidOperationException("C 槽暫放的 winre.wim 大小不符；不可刪除復原分割區。");
+            // G4: SHA-256 of the staged copy must match the image measured before anything changed.
+            WinReImage.VerifyStaged(recovery, plan.ImageBytes, plan.ImageSha256, request.DiskNumber, old?.Number ?? plan.RecoveryPartition, Log,
+                originalRecoveryIntact: old is not null);
             Save("Disabled");
             if (old is not null)
             {
                 if (!recovery.StandardRecoveryOnly(request.DiskNumber, old.Number)) throw new InvalidOperationException("原復原分割區含其他檔案，不能刪除。");
+                // The staged copy must be on disk before its only other copy is deleted (fail-closed).
+                WinReImage.FlushStaged(recovery, Log);
                 Save("Deleting");
                 new DeleteService(storage, systemDrive).DeleteRecovery(current, plan, recovery);
+                Faults?.Hit("recovery.after-delete");
                 current = Read(); Source(current);
                 if (Old(current) is not null) throw new InvalidOperationException("刪除後仍找到原復原分割區。");
                 Save("Deleted");
@@ -136,6 +169,7 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
                 if (!PartitionRules.FreeSpaces(current, request.DiskNumber).Any(x => x.Offset == source.Offset + source.Size && x.Size >= request.Bytes))
                     throw new InvalidOperationException("目標右側未配置空間不符。");
                 Save("Expanding"); storage.Resize(request.DiskNumber, source.Number, plan.SourceSize + request.Bytes);
+                Faults?.Hit("recovery.after-expand");
                 current = Read(); source = Source(current);
                 if (source.Size != plan.SourceSize + request.Bytes) throw new InvalidOperationException("擴大後讀回大小不符。");
                 Save("Expanded");
@@ -148,6 +182,7 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
                     throw new InvalidOperationException("新復原分割區預定空間已變更。");
                 Save("Creating");
                 var number = recovery.CreateRecovery(request.DiskNumber, plan.NewRecoveryOffset, plan.NewRecoverySize);
+                Faults?.Hit("recovery.after-create");
                 Save("Created", number);
                 current = Read(); created = New(current);
                 if (created is null || created.Number != number) throw new InvalidOperationException("新復原分割區讀回不符。");
@@ -157,14 +192,21 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
             if (!PartitionRules.IsRecovery(created) || created.FileSystem != "NTFS" || created.Label != "Recovery")
             {
                 Save("Preparing", created.Number); recovery.PrepareRecovery(request.DiskNumber, created.Number);
+                Faults?.Hit("recovery.after-prepare");
                 current = Read(); created = New(current);
                 if (created is null || !PartitionRules.IsRecovery(created) || created.FileSystem != "NTFS" || created.Label != "Recovery")
                     throw new InvalidOperationException("新復原分割區格式或類型讀回不符。");
             }
             Save("Prepared", created.Number);
+            // Check the staged copy again before copying it: a power loss after the old partition was deleted can corrupt it.
+            WinReImage.VerifyStagedBeforeUse(recovery, plan.ImageBytes, plan.ImageSha256);
             Save("Registering"); recovery.RegisterRecovery(request.DiskNumber, created.Number);
+            Faults?.Hit("recovery.after-register");
+            WinReImage.VerifyCopy(recovery, plan.ImageSha256, request.DiskNumber, created.Number);
             Save("Registered");
+            Faults?.Hit("recovery.enable.before");
             recovery.EnableWinRe(); Save("Enabling");
+            Faults?.Hit("recovery.after-enable");
             info = WinReInfo.Parse(recovery.WinReInfo());
             if (!info.Enabled || !info.PointsTo(request.DiskNumber, created.Number))
                 throw new InvalidOperationException("WinRE 未啟用於新的復原分割區。");
@@ -175,13 +217,16 @@ public sealed class RecoveryRebuildRunner(IStorageProvider storage, IRecoveryPro
             store.Clear();
             return new(true, "復原分割區重建與擴大完成。" + " " + WinReFinalizer.Finish(recovery, false, progress), current, scans);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!FaultPoints.IsSimulated(ex))
         {
-            var finalStatus = WinReFinalizer.Finish(recovery, restoreWinRe, progress);
-            pending = pending with { Failure = ex.Message };
+            // A hash mismatch after the old recovery partition is gone must never be "fixed" by reagentc /enable.
+            var keepDisabled = ex is WinReImageMismatchException { OriginalRecoveryIntact: false };
+            if (keepDisabled) Log?.Invoke($"WINRE not re-enabled after image hash mismatch: {ex.Message}");
+            var finalStatus = WinReFinalizer.Finish(recovery, restoreWinRe && !keepDisabled, progress);
+            pending = pending with { Failure = ex.Message, FailureCode = ex is WinReImageMismatchException ? MergeFailure.WinReImageMismatch : MergeFailure.Stopped };
             try { store.Save(pending); } catch (Exception saveError) { finalStatus += $"; {saveError.Message}"; }
             try { progress?.Invoke($"RECOVERY STOP stage={pending.Stage} reason={ex.Message} {finalStatus}"); } catch { }
-            return new(false, $"復原分割區重建停在 {pending.Stage}：{ex.Message}。可選擇繼續或重新啟用復原環境；{finalStatus}。", current, scans, true);
+            return new(false, $"復原分割區重建停在 {PendingSummary.StageName(PendingSummary.Recovery, pending.Stage)}：{ex.Message}。可選擇繼續或重新啟用復原環境；{finalStatus}。", current, scans, true);
         }
     }
 }

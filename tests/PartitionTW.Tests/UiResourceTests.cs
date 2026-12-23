@@ -56,7 +56,7 @@ public class UiResourceTests
         foreach (var script in scripts)
             // Add-Type C# here-strings use C# operators; validate the PowerShell around them.
             Assert.DoesNotMatch(unsupported, Regex.Replace(File.ReadAllText(script), @"(?ms)^using System;.*?^'@", ""));
-        var provider = Source("src/PartitionTW.App/Storage/WindowsStorageProvider.cs");
+        var provider = Source("src/PartitionTW.Worker/Storage/WindowsStorageProvider.cs");
         Assert.Contains("\"WindowsPowerShell\", \"v1.0\", \"powershell.exe\"", Source("src/PartitionTW.Core/SafeProcess.cs"));
         Assert.Contains("var psi = AppState.PowerShell();", provider);
         Assert.Contains("\"-NoProfile\"", provider);
@@ -74,8 +74,8 @@ public class UiResourceTests
     }
     [Fact] public void RecoveryBridgeUsesReusableMountPathAndStrictDeleteGate()
     {
-        var bridge = Source("src/PartitionTW.App/Storage/StorageBridge.ps1");
-        var deletion = Source("src/PartitionTW.App/Storage/DeleteService.ps1");
+        var bridge = Source("src/PartitionTW.Worker/Storage/StorageBridge.ps1");
+        var deletion = Source("src/PartitionTW.Worker/Storage/DeleteService.ps1");
         Assert.Contains(@"'harddisk([0-9]+)\\partition([0-9]+)'", bridge);
         Assert.Contains("RecoveryMount-", bridge);
         Assert.Contains("Remove-PartitionAccessPath", bridge);
@@ -122,12 +122,12 @@ public class UiResourceTests
         Assert.Contains("Loaded += (_, _) => CancelButton.Focus()", Source("src/PartitionTW.App/ActionDialog.xaml.cs"));
         Assert.DoesNotContain("TextBox", xaml);
         Assert.DoesNotContain("SystemConfirmBox", Source("src/PartitionTW.App/MainWindow.xaml"));
-        Assert.Contains("BackedUp.IsChecked == true", Source("src/PartitionTW.App/ActionDialog.xaml.cs"));
+        Assert.Contains("DialogResult = true", Source("src/PartitionTW.App/ActionDialog.xaml.cs"));
         Assert.Contains("BackupBox.IsChecked == true", Source("src/PartitionTW.App/MainWindow.xaml.cs"));
     }
     [Fact] public void AutomaticVolumeCheckUsesScanOnly()
     {
-        var bridge = Source("src/PartitionTW.App/Storage/StorageBridge.ps1");
+        var bridge = Source("src/PartitionTW.Worker/Storage/StorageBridge.ps1");
         var scan = bridge.Split("'scan' {")[1].Split("'schedule' {")[0];
         Assert.Contains("Repair-Volume -Scan", scan);
         Assert.DoesNotContain("OfflineScanAndFix", scan);
@@ -136,7 +136,7 @@ public class UiResourceTests
     }
     [Fact] public void ScanStatusesStayRawInLogsAndAreTranslatedForDisplay()
     {
-        var bridge = Source("src/PartitionTW.App/Storage/StorageBridge.ps1");
+        var bridge = Source("src/PartitionTW.Worker/Storage/StorageBridge.ps1");
         var resources = Source("src/PartitionTW.App/L.cs");
         var main = Source("src/PartitionTW.App/MainWindow.xaml.cs");
         foreach (var value in new[] { "NoErrorsFound", "ErrorsFound", "ScanNeeded", "SpotFixNeeded", "FullRepairNeeded" })
@@ -147,19 +147,19 @@ public class UiResourceTests
         Assert.Contains("Message = $result.Trim()", bridge);
         Assert.Contains("checks.Select(L.ScanMessage)", main);
         Assert.Contains("{scan.Message}", main);
-        Assert.Equal(3, Regex.Matches(main, "ShowRepairOption\\(checks\\);").Count);
+        Assert.Contains("ShowRepairOption(checks, result?.Snapshot)", main);
         Assert.Contains("沒有發現錯誤", resources);
         Assert.Contains("Read-only check", resources);
     }
 
     [Fact] public void PersistentWorkerAndUnreadableDiskUiAreConfigured()
     {
-        var bridge = Source("src/PartitionTW.App/Storage/StorageBridge.ps1");
+        var bridge = Source("src/PartitionTW.Worker/Storage/StorageBridge.ps1");
         Assert.Contains("'worker'", bridge);
         Assert.Contains("@@READY@@", bridge);
         Assert.Contains("Import-Module Storage", bridge);
 
-        var provider = Source("src/PartitionTW.App/Storage/WindowsStorageProvider.cs");
+        var provider = Source("src/PartitionTW.Worker/Storage/WindowsStorageProvider.cs");
         Assert.Contains("PARTITIONTW_READ_ITEM_SECONDS\", 45", provider);
         Assert.Contains("PARTITIONTW_WARMUP_SECONDS\", 90", provider);
         Assert.Contains("PARTITIONTW_POSTWRITE_SECONDS\", 60", provider);
@@ -168,23 +168,18 @@ public class UiResourceTests
         var main = Source("src/PartitionTW.App/MainWindow.xaml.cs");
         Assert.Contains("UnreadableStripeBrush", main);
         Assert.Contains("GradientSpreadMethod.Repeat", main);
-        Assert.Contains("PartitionRules.CanRetryDisk(d, _running)", main);
+        Assert.Contains("PartitionRules.CanRetryDisk(d, Busy)", main);
     }
-    [Fact] public void WritesRereadAffectedDiskAndRestoreRetryButtonsAfterRunning()
+    [Fact] public void WorkerWritesInvalidateTheScanAndRereadTheLayout()
     {
         var main = Source("src/PartitionTW.App/MainWindow.xaml.cs");
-        var perform = main.Split("private async Task Perform(")[1].Split("private void OnClosing(")[0];
-        var recover = main.Split("private async Task RecoverPending(")[1].Split("private async Task Perform(")[0];
-        var repair = main.Split("private async void RepairClicked(")[1].Split("private void ExportClicked(")[0];
-        Assert.Contains("result.Succeeded ? await RefreshAfterWrite(request.DiskNumber)", perform);
-        Assert.Contains("result.Succeeded ? await RefreshAfterWrite(pending.Request.DiskNumber)", recover);
-        foreach (var action in new[] { perform, recover, repair })
-        {
-            var finallyBlock = action.Split("finally")[^1];
-            Assert.True(finallyBlock.IndexOf("_running = false", StringComparison.Ordinal) <
-                finallyBlock.IndexOf("RenderAllDisks()", StringComparison.Ordinal));
-        }
-        Assert.Contains("ProbeError = ex.Message", main);
+        var run = main.Split("private async Task RunWorker(")[1].Split("private static string ExitMessage(")[0];
+        var cleanup = run.Split("finally")[1];
+        Assert.Contains("if (WorkerTasks.Writes(task))", cleanup);
+        Assert.Contains("InvalidateScan();", cleanup);
+        Assert.Contains("await Refresh(showReading: false);", cleanup);
+        Assert.True(cleanup.IndexOf("_running = false", StringComparison.Ordinal) <
+                    cleanup.IndexOf("UpdateView()", StringComparison.Ordinal));
     }
     [Fact] public void TargetListRightPromptWrappingAndModeSwitchFollowRules()
     {

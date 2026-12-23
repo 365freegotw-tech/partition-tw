@@ -89,6 +89,7 @@ public static class BridgeRequests
     public static BridgeRequest Delete(int disk, int partition) => new("delete", disk, partition, "", "");
     public static BridgeRequest WinReInfo() => new("recovery-info", Unused, Unused, "", "");
     public static BridgeRequest WinReImageSize(string location) => new("winre-size", Unused, Unused, location ?? "", "");
+    public static BridgeRequest WinReImageSha256(string location) => new("winre-hash", Unused, Unused, location ?? "", "");
     public static BridgeRequest StandardRecoveryOnly(int disk, int partition) => new("recovery-standard", disk, partition, "", "");
     public static BridgeRequest DisableWinRe() => new("recovery-disable", Unused, Unused, "", "");
     public static BridgeRequest StageWinReImage(int disk, int partition) => new("recovery-stage", disk, partition, "", "");
@@ -114,7 +115,7 @@ public static class BridgeCommand
     public static readonly IReadOnlyDictionary<string, BridgeTarget> Targets = new Dictionary<string, BridgeTarget>(StringComparer.Ordinal)
     {
         ["read-disks"] = BridgeTarget.None, ["read-letters"] = BridgeTarget.None, ["letter-free"] = BridgeTarget.None,
-        ["recovery-info"] = BridgeTarget.None, ["winre-size"] = BridgeTarget.None, ["recovery-disable"] = BridgeTarget.None,
+        ["recovery-info"] = BridgeTarget.None, ["winre-size"] = BridgeTarget.None, ["winre-hash"] = BridgeTarget.None, ["recovery-disable"] = BridgeTarget.None,
         ["recovery-enable"] = BridgeTarget.None, ["schedule"] = BridgeTarget.None, ["repair"] = BridgeTarget.None,
         ["read-disk"] = BridgeTarget.Disk, ["read-partitions"] = BridgeTarget.Disk, ["create"] = BridgeTarget.Disk,
         ["recovery-create"] = BridgeTarget.Disk,
@@ -165,7 +166,7 @@ public static class BridgeCommand
             "create" or "recovery-create" => IsPositiveNumber(value) && IsPositiveNumber(extra),
             "format" => value is "NTFS" or "exFAT" && extra.Length == 0,
             "label" => IsLabel(value) && extra.Length == 0,
-            "winre-size" => (value.Length == 0 || (value.All(c => c <= '\x7f') && WinReLocation.IsMatch(value))) && extra.Length == 0,
+            "winre-size" or "winre-hash" => (value.Length == 0 || (value.All(c => c <= '\x7f') && WinReLocation.IsMatch(value))) && extra.Length == 0,
             "recovery-delete" => IsGeometry(value) && IsIdentity(extra),
             _ => value.Length == 0 && extra.Length == 0
         };

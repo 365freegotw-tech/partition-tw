@@ -130,7 +130,7 @@ public class SecurityTests
     [Fact] public void NoPInvokeStructDeclaresFiletimeAsSixtyFourBitField()
     {
         // FILETIME is two DWORDs; a long/ulong field in a sequential Win32 struct adds 8-byte alignment.
-        foreach (var file in new[] { "src/PartitionTW.Core/WindowsStateFileSystem.cs", "src/PartitionTW.App/Storage/WindowsMergeDevice.cs", "src/PartitionTW.App/Storage/WindowsStorageProvider.cs" })
+        foreach (var file in new[] { "src/PartitionTW.Core/WindowsStateFileSystem.cs", "src/PartitionTW.Worker/Storage/WindowsMergeDevice.cs", "src/PartitionTW.Worker/Storage/WindowsStorageProvider.cs" })
         {
             foreach (Match block in Regex.Matches(Source(file), @"\[StructLayout[^\]]*\]\s*private struct \w+\s*\{(?<body>[^}]*)\}"))
                 Assert.DoesNotMatch(@"\b(long|ulong|double|DateTime)\b", block.Groups["body"].Value);
@@ -163,15 +163,18 @@ public class SecurityTests
         Assert.NotNull(StateAclPolicy.Check(File("O:BAG:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FW;;;BU)"), false));
     }
 
-    [Fact] public void LegacyPolicyAcceptsAdministratorFilesReadableByUsersButNotPlantedOrWritableOnes()
+    [Fact] public void StatusPolicyAllowsUsersReadOnlyAndNothingElse()
     {
-        Assert.Null(StateAclPolicy.CheckLegacy(Dir(LegacyDirectory), true));
-        Assert.Null(StateAclPolicy.CheckLegacy(File(LegacyFile), false));
-        Assert.NotNull(StateAclPolicy.CheckLegacy(File("O:" + UserSid + "G:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)"), false));
-        Assert.NotNull(StateAclPolicy.CheckLegacy(File("O:BAG:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1301bf;;;BU)"), false));
-        Assert.NotNull(StateAclPolicy.CheckLegacy(Dir("O:BAG:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;CI;DT;;;BU)"), true)); // FILE_DELETE_CHILD
-        Assert.NotNull(StateAclPolicy.CheckLegacy(Dir("O:BAG:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;CI;WD;;;BU)"), true));
-        Assert.NotNull(StateAclPolicy.CheckLegacy(Dir(LegacyDirectory, reparse: true), true));
+        Assert.Null(StateAclPolicy.CheckStatus(Dir(StatusAcl.DirectorySddl), true));
+        Assert.Null(StateAclPolicy.CheckStatus(File(StatusAcl.FileSddl), false));
+        Assert.NotNull(StateAclPolicy.Check(Dir(StatusAcl.DirectorySddl), true));                       // never valid for the state area
+        Assert.NotNull(StateAclPolicy.CheckStatus(Dir(LegacyDirectory), true));                          // inherited, not protected
+        Assert.NotNull(StateAclPolicy.CheckStatus(File("O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FW;;;BU)"), false));
+        Assert.NotNull(StateAclPolicy.CheckStatus(File("O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)"), false));
+        Assert.NotNull(StateAclPolicy.CheckStatus(File("O:" + UserSid + "G:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)"), false));
+        Assert.NotNull(StateAclPolicy.CheckStatus(Dir("O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)"), true));
+        Assert.NotNull(StateAclPolicy.CheckStatus(Dir(StatusAcl.DirectorySddl, reparse: true), true));
+        Assert.NotNull(StateAclPolicy.CheckStatus(File(StatusAcl.FileSddl, links: 2), false));
     }
 
     // ---- Temporary data protection: state directory behaviour ---------------------------------
@@ -279,13 +282,21 @@ public class SecurityTests
         var disk = new MemoryStream(new byte[6 * (int)PartitionRules.MiB]);
         Assert.Throws<OperationCanceledException>(() => engine.CopyRight(disk, "disk-1", PartitionRules.MiB, 2 * PartitionRules.MiB, 2 * PartitionRules.MiB, (int)PartitionRules.MiB,
             (_, _) => throw new OperationCanceledException()));
-        Assert.All(fs.Operations.Where(x => x.StartsWith("write ", StringComparison.Ordinal)), x => Assert.StartsWith("write " + Path.Combine(root, "move-0"), x));
-        Assert.Contains(fs.Operations, x => x == "write " + Path.Combine(root, "move-0", "move-stage.bin"));
-        Assert.Null(fs.Inspect(Path.Combine(root, "move-0", "move-stage.bin")));
+        Assert.All(fs.Operations.Where(x => x.StartsWith("write ", StringComparison.Ordinal) || x.StartsWith("overwrite ", StringComparison.Ordinal)),
+            x => Assert.Contains(Path.Combine(root, "move-0"), x));
+        // G13: one fixed staging file, rewritten in place, never replaced by rename.
+        Assert.Contains(fs.Operations, x => x == "overwrite " + Path.Combine(root, "move-0", "move-stage.bin"));
+        Assert.DoesNotContain(fs.Operations, x => x == "write " + Path.Combine(root, "move-0", "move-stage.bin"));
+        var stage = fs.Find(Path.Combine(root, "move-0", "move-stage.bin"))!;
         engine.CopyRight(disk, "disk-1", PartitionRules.MiB, 2 * PartitionRules.MiB, 2 * PartitionRules.MiB, (int)PartitionRules.MiB);
+        Assert.Same(stage, fs.Find(Path.Combine(root, "move-0", "move-stage.bin")));
+        Assert.Equal(2, fs.Overwrites);
         engine.Clear();
+        Assert.Contains(fs.Zeroed, x => x.Path == Path.Combine(root, "move-0", "move-stage.bin") && x.Data.All(b => b == 0) && x.Data.Length == (int)PartitionRules.MiB);
         Assert.Null(fs.Inspect(Path.Combine(root, "move-0", "move-journal.json")));
         Assert.Null(fs.Inspect(Path.Combine(root, "move-0", "move-stage.bin")));
+        Assert.True(area.DeleteEmptyDirectory("move-0"));
+        Assert.Null(fs.Inspect(Path.Combine(root, "move-0")));
     }
 
     [Fact] public void TamperedStagedBlockStopsResumeBeforeAnyDiskWrite()
@@ -313,56 +324,6 @@ public class SecurityTests
         public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new IOException("power lost");
-    }
-
-    // ---- Legacy data from the previous release -------------------------------------------------
-
-    private static (MemoryStateFileSystem Fs, string Legacy, SecureStateDirectory State, byte[] Pending) Legacy(string pendingSddl = LegacyFile)
-    {
-        var fs = new MemoryStateFileSystem();
-        var legacy = TestState.Root();
-        var pending = new PendingMerge(new(0, "disk-1", 1, PartitionRules.MiB, PartitionRules.GiB, PartitionRules.GiB, [],
-            [new(MergeStepKind.Move, 2, 2 * PartitionRules.GiB, 3 * PartitionRules.GiB, PartitionRules.GiB),
-             new(MergeStepKind.Expand, 1, PartitionRules.MiB, PartitionRules.MiB, 2 * PartitionRules.GiB)]), Guid.NewGuid(), [], 0);
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(pending, StorageJson.Options);
-        fs.Put(legacy, LegacyDirectory, directory: true);
-        fs.Put(Path.Combine(legacy, "merge"), LegacyDirectory, directory: true);
-        fs.Put(Path.Combine(legacy, "merge", "pending-merge.json"), pendingSddl, bytes);
-        fs.Put(Path.Combine(legacy, "merge", "move-0"), LegacyDirectory, directory: true);
-        fs.Put(Path.Combine(legacy, "merge", "move-0", "move-journal.json"), LegacyFile, "{\"j\":1}"u8.ToArray());
-        fs.Put(Path.Combine(legacy, "merge", "move-0", "move-stage.bin"), LegacyFile, [9, 9]);
-        return (fs, legacy, new SecureStateDirectory(fs, TestState.Root()), bytes);
-    }
-
-    [Fact] public void LegacyInterruptedMergeIsImportedIntoProtectedAreaAndRemoved()
-    {
-        var (fs, legacy, state, bytes) = Legacy();
-        Assert.Null(LegacyMergeMigration.Run(fs, legacy, state));
-        Assert.Equal(bytes, state.Read("pending-merge.json"));
-        Assert.Equal(new byte[] { 9, 9 }, state.Child("move-0").Read("move-stage.bin"));
-        Assert.Equal("{\"j\":1}"u8.ToArray(), state.Child("move-0").Read("move-journal.json"));
-        Assert.Null(fs.Inspect(Path.Combine(legacy, "merge", "pending-merge.json")));
-        Assert.Null(fs.Inspect(Path.Combine(legacy, "merge", "move-0", "move-stage.bin")));
-        Assert.Null(LegacyMergeMigration.Run(fs, legacy, state));
-    }
-
-    [Theory]
-    [InlineData("O:" + UserSid + "G:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)")]   // planted by a standard user
-    [InlineData("O:BAG:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;BU)")]  // writable by Users
-    public void UntrustedLegacyMergeIsNotImported(string sddl)
-    {
-        var (fs, legacy, state, _) = Legacy(sddl);
-        Assert.Contains("不會自動續做", LegacyMergeMigration.Run(fs, legacy, state));
-        Assert.Null(state.Read("pending-merge.json"));
-        Assert.NotNull(fs.Inspect(Path.Combine(legacy, "merge", "pending-merge.json")));
-    }
-
-    [Fact] public void RedirectedLegacyFolderIsNotImported()
-    {
-        var (fs, legacy, state, _) = Legacy();
-        fs.Nodes[Path.Combine(legacy, "merge", "move-0")].IsReparsePoint = true;
-        Assert.NotNull(LegacyMergeMigration.Run(fs, legacy, state));
-        Assert.Null(state.Read("pending-merge.json"));
     }
 
     // ---- Privileged operations: command whitelist --------------------------------------------
@@ -393,6 +354,8 @@ public class SecurityTests
             BridgeRequests.WinReInfo(),
             BridgeRequests.WinReImageSize(""),
             BridgeRequests.WinReImageSize(@"\\?\globalroot\Device\HardDisk0\Partition4\Recovery\WindowsRE"),
+            BridgeRequests.WinReImageSha256(""),
+            BridgeRequests.WinReImageSha256(WinReImage.Location(0, 4)),
             BridgeRequests.StandardRecoveryOnly(0, 4),
             BridgeRequests.DisableWinRe(),
             BridgeRequests.StageWinReImage(0, 4),
@@ -402,7 +365,7 @@ public class SecurityTests
             BridgeRequests.PrepareRecovery(0, 4),
             BridgeRequests.RegisterRecovery(1023, 1023)
         ];
-        Assert.Equal(27, BridgeCommand.Targets.Count);
+        Assert.Equal(28, BridgeCommand.Targets.Count);
         Assert.True(BridgeCommand.Actions.SetEquals(requests.Select(request => request.Action)));
         foreach (var request in requests)
             Assert.True(BridgeCommand.Validate(request) is null, request.ToString());
@@ -490,13 +453,13 @@ public class SecurityTests
 
     [Fact] public void ScriptWhitelistsAndDispatchMatchTheApplicationContract()
     {
-        var bridge = Source("src/PartitionTW.App/Storage/StorageBridge.ps1");
-        var guards = Source("src/PartitionTW.App/Storage/PartitionGuards.ps1");
+        var bridge = Source("src/PartitionTW.Worker/Storage/StorageBridge.ps1");
+        var guards = Source("src/PartitionTW.Worker/Storage/PartitionGuards.ps1");
         var validateSet = Regex.Match(bridge, @"ValidateSet\(([^)]*)\)").Groups[1].Value;
         var scriptActions = Regex.Matches(validateSet, "'([^']+)'").Select(x => x.Groups[1].Value).Where(x => x != "worker").ToHashSet();
         Assert.True(scriptActions.SetEquals(BridgeCommand.Actions));
         var dispatch = Regex.Matches(bridge, @"(?m)^    '([a-z-]+)' \{").Select(x => x.Groups[1].Value).ToArray();
-        Assert.Equal(27, dispatch.Length);
+        Assert.Equal(28, dispatch.Length);
         Assert.True(BridgeCommand.Actions.SetEquals(dispatch));
 
         var targetTable = Regex.Match(guards, @"(?s)\$script:BridgeTargets = \[hashtable\]::new\(@\{([^}]*)\}").Groups[1].Value;
@@ -506,14 +469,14 @@ public class SecurityTests
 
         Assert.Contains("Assert-BridgeRequest $act $disk $part $val $ext", bridge);
         Assert.Contains("Assert-BridgeRequest $Action $DiskNumber $PartitionNumber $Value $Extra", bridge);
-        var provider = Source("src/PartitionTW.App/Storage/WindowsStorageProvider.cs");
+        var provider = Source("src/PartitionTW.Worker/Storage/WindowsStorageProvider.cs");
         Assert.Contains("BridgeCommand.Validate(request)", provider);
         Assert.Contains("request.ToWireLine(id)", provider);
     }
 
     [Fact] public void ScriptsResolveToolsFromSystemDirectoryAndNeverUseShellsOrEnvironmentPaths()
     {
-        var folder = Path.Combine(Root(), "src", "PartitionTW.App", "Storage");
+        var folder = Path.Combine(Root(), "src", "PartitionTW.Worker", "Storage");
         foreach (var file in Directory.EnumerateFiles(folder, "*.ps1"))
         {
             var text = Regex.Replace(System.IO.File.ReadAllText(file), @"(?m)^\s*#.*$", "");
@@ -522,11 +485,11 @@ public class SecurityTests
             Assert.DoesNotMatch(@"(?i)&\s*(reagentc|chkdsk|diskpart|fsutil|bcdedit)(\.exe)?\b", text);
             Assert.DoesNotMatch(@"(?i)\b(Invoke-Expression|iex|Start-Process|diskpart)\b", text);
         }
-        var guards = Source("src/PartitionTW.App/Storage/PartitionGuards.ps1");
+        var guards = Source("src/PartitionTW.Worker/Storage/PartitionGuards.ps1");
         Assert.Contains("[Environment]::SystemDirectory", guards);
         Assert.Contains("$env:PSModulePath = Join-Path $PSHOME 'Modules'", guards);
-        Assert.Contains(". (Join-Path $PSScriptRoot 'PartitionGuards.ps1')", Source("src/PartitionTW.App/Storage/StorageBridge.ps1"));
-        Assert.Contains(". (Join-Path $PSScriptRoot 'PartitionGuards.ps1')", Source("src/PartitionTW.App/Storage/DeleteService.ps1"));
+        Assert.Contains(". (Join-Path $PSScriptRoot 'PartitionGuards.ps1')", Source("src/PartitionTW.Worker/Storage/StorageBridge.ps1"));
+        Assert.Contains(". (Join-Path $PSScriptRoot 'PartitionGuards.ps1')", Source("src/PartitionTW.Worker/Storage/DeleteService.ps1"));
     }
 
     [Fact] public void ApplicationStartsProcessesOnlyThroughHardenedPaths()
@@ -539,17 +502,21 @@ public class SecurityTests
             Assert.DoesNotContain("GetEnvironmentVariable(\"SystemDrive\")", text);
             Assert.DoesNotContain("SpecialFolder.LocalApplicationData), \"PartitionTW\", \"pending", text);
             foreach (Match start in Regex.Matches(text, @"new ProcessStartInfo\(([^)]*)\)"))
-                Assert.True(start.Groups[1].Value is "path" || start.Groups[1].Value.StartsWith("\"https://", StringComparison.Ordinal) ||
+                Assert.True(start.Groups[1].Value.StartsWith("\"https://", StringComparison.Ordinal) ||
                     start.Groups[1].Value == "url", $"{Path.GetFileName(file)}: {start.Value}");
         }
-        var state = Source("src/PartitionTW.App/Storage/AppState.cs");
+        var state = Source("src/PartitionTW.Worker/Storage/AppState.cs");
         Assert.Contains("SystemTools.PowerShell(system)", state);
-        Assert.Contains("UseShellExecute = false", state);
+        Assert.DoesNotContain("UseShellExecute", state);
+        Assert.Contains("new ProcessStartInfo(path)", state);
         Assert.Contains("psi.Environment.Clear();", state);
-        Assert.Contains("BridgeScripts.Materialize(AppState.Bridge, AppState.EmbeddedScripts())", Source("src/PartitionTW.App/Storage/WindowsStorageProvider.cs"));
-        var project = Source("src/PartitionTW.App/PartitionTW.App.csproj");
+        Assert.Contains("BridgeScripts.Materialize(AppState.Bridge, AppState.EmbeddedScripts())", Source("src/PartitionTW.Worker/Storage/WindowsStorageProvider.cs"));
+        var project = Source("src/PartitionTW.Worker/PartitionTW.Worker.csproj");
         Assert.Contains("<EmbeddedResource Include=\"Storage\\*.ps1\"", project);
         Assert.DoesNotContain("<Content Include=\"Storage\\*.ps1\"", project);
+        var launcher = Source("src/PartitionTW.App/WorkerLauncher.cs");
+        Assert.Contains("Verb = \"runas\"", launcher);
+        Assert.Contains("Path.Combine(AppContext.BaseDirectory, \"PartitionTW.Worker.exe\")", launcher);
     }
 
     [Fact] public void PowerShellIsResolvedOnlyFromTheSystemDirectory()
@@ -594,9 +561,9 @@ public class SecurityTests
         Assert.Throws<InvalidDataException>(() => BridgeScripts.Materialize(area, scripts.Where(x => x.Key != "DeleteService.ps1").ToDictionary()));
         var fs = new MemoryStateFileSystem { ReadFilter = (_, data) => [.. data, (byte)'!'] };
         Assert.Throws<InvalidDataException>(() => BridgeScripts.Materialize(new SecureStateDirectory(fs, TestState.Root()), scripts));
-        var project = Source("src/PartitionTW.App/PartitionTW.App.csproj");
+        var project = Source("src/PartitionTW.Worker/PartitionTW.Worker.csproj");
         foreach (var name in BridgeScripts.Names)
-            Assert.True(System.IO.File.Exists(Path.Combine(Root(), "src", "PartitionTW.App", "Storage", name)), name);
+            Assert.True(System.IO.File.Exists(Path.Combine(Root(), "src", "PartitionTW.Worker", "Storage", name)), name);
         Assert.Contains("LogicalName=\"PartitionTW.Bridge.%(Filename)%(Extension)\"", project);
     }
 
@@ -660,9 +627,9 @@ public class SecurityTests
 
     [Fact] public void ExecutionSideScriptGuardsRepeatProtectedPartitionChecks()
     {
-        var bridge = Source("src/PartitionTW.App/Storage/StorageBridge.ps1");
-        var guards = Source("src/PartitionTW.App/Storage/PartitionGuards.ps1");
-        var delete = Source("src/PartitionTW.App/Storage/DeleteService.ps1");
+        var bridge = Source("src/PartitionTW.Worker/Storage/StorageBridge.ps1");
+        var guards = Source("src/PartitionTW.Worker/Storage/PartitionGuards.ps1");
+        var delete = Source("src/PartitionTW.Worker/Storage/DeleteService.ps1");
         foreach (var action in new[] { "'resize'", "'format'", "'label'", "'letter'" })
         {
             var block = bridge[bridge.IndexOf("    " + action + " {", StringComparison.Ordinal)..];

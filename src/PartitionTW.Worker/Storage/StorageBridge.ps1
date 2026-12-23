@@ -1,4 +1,4 @@
-﻿param([ValidateSet('worker','read-disks','read-disk','read-partitions','read-safety','read-volume','read-limits','read-letters','letter-free','resize','create','format','label','letter','delete','scan','schedule','repair','recovery-info','winre-size','recovery-standard','recovery-disable','recovery-stage','recovery-enable','recovery-delete','recovery-create','recovery-prepare','recovery-register')][string]$Action,
+﻿param([ValidateSet('worker','read-disks','read-disk','read-partitions','read-safety','read-volume','read-limits','read-letters','letter-free','resize','create','format','label','letter','delete','scan','schedule','repair','recovery-info','winre-size','winre-hash','recovery-standard','recovery-disable','recovery-stage','recovery-enable','recovery-delete','recovery-create','recovery-prepare','recovery-register')][string]$Action,
       [string]$DiskNumber, [string]$PartitionNumber, [string]$Value, [string]$Extra)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'PartitionGuards.ps1')
@@ -48,7 +48,8 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
          BusType = [string]$d.BusType; IsDynamic = [bool](@($old | Where-Object Type -Match 'Logical Disk Manager').Count -gt 0)
          IsStorageSpaces = [bool]($d.BusType -eq 'Spaces'); IsRaid = [bool]($d.BusType -eq 'RAID')
          IsOffline = [bool]$d.IsOffline; IsReadOnly = [bool]$d.IsReadOnly
-         Identity = if ($d.UniqueId) { [string]$d.UniqueId } else { [string]$d.SerialNumber } } | ConvertTo-Json -Compress
+         Identity = if ($d.UniqueId) { [string]$d.UniqueId } else { [string]$d.SerialNumber }
+         Model = ([string]$d.FriendlyName).Trim() } | ConvertTo-Json -Compress
     }
     'read-partitions' {
       $old = @(Invoke-Observed 'Get-CimInstance Win32_DiskPartition' { Get-CimInstance Win32_DiskPartition -Filter "DiskIndex = $DiskNumber" -ErrorAction Stop })
@@ -175,6 +176,26 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
         }
       }
     }
+    'winre-hash' {
+      # SHA-256 of winre.wim: the staged copy (empty value) or the image on the given recovery partition.
+      if ([string]::IsNullOrWhiteSpace($Value)) {
+        $path = Join-Path $script:SystemDirectory 'Recovery\winre.wim'
+        Assert-NotRedirected (Split-Path -Parent $path)
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($item.PSIsContainer) { throw 'winre.wim is missing' }
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+      } else {
+        $location = [regex]::Match($Value, 'harddisk([0-9]+)\\partition([0-9]+)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if (-not $location.Success) { throw 'WinRE location cannot be mapped to a partition' }
+        Invoke-TemporaryPartitionPath ([int]$location.Groups[1].Value) ([int]$location.Groups[2].Value) {
+          param($root)
+          $image = Join-Path $root 'Recovery\WindowsRE\winre.wim'
+          $item = Get-Item -LiteralPath $image -Force -ErrorAction Stop
+          if ($item.PSIsContainer) { throw 'winre.wim is missing' }
+          (Get-FileHash -LiteralPath $image -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        }
+      }
+    }
     'recovery-standard' {
       Invoke-TemporaryPartitionPath ([int]$DiskNumber) ([int]$PartitionNumber) {
         param($root)
@@ -242,7 +263,14 @@ function Invoke-BridgeAction([string]$Action, [string]$DiskNumber, [string]$Part
         param($root)
         $folder = Join-Path $root 'Recovery\WindowsRE'
         New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
-        Copy-Item -LiteralPath $staged -Destination (Join-Path $folder 'winre.wim') -Force -ErrorAction Stop
+        $copy = Join-Path $folder 'winre.wim'
+        Copy-Item -LiteralPath $staged -Destination $copy -Force -ErrorAction Stop
+        # Force the copy to disk (FileStream.Flush($true) calls FlushFileBuffers) before WinRE is pointed at it.
+        # Write access is needed for the flush; a read-only attribute copied from the source is cleared on this copy only.
+        $copyItem = Get-Item -LiteralPath $copy -Force -ErrorAction Stop
+        if (($copyItem.Attributes -band [IO.FileAttributes]::ReadOnly) -ne 0) { $copyItem.Attributes = $copyItem.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) }
+        $stream = [IO.FileStream]::new($copy, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+        try { $stream.Flush($true) } finally { $stream.Dispose() }
         $result = & (Get-SystemTool 'reagentc.exe') /setreimage /path $folder 2>&1 | Out-String
         if ($LASTEXITCODE -ne 0) { throw $result }
         $result.Trim()

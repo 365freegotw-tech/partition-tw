@@ -205,7 +205,7 @@ public class BridgeFixtureTests
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PartitionTW.slnx")))
             directory = directory.Parent;
-        var bridge = File.ReadAllText(Path.Combine(directory!.FullName, "src", "PartitionTW.App", "Storage", "StorageBridge.ps1"));
+        var bridge = File.ReadAllText(Path.Combine(directory!.FullName, "src", "PartitionTW.Worker", "Storage", "StorageBridge.ps1"));
         Assert.Contains("'read-safety'", bridge);
         Assert.Contains("'read-limits'", bridge);
         Assert.True(bridge.IndexOf("'read-safety'", StringComparison.Ordinal) < bridge.IndexOf("'read-limits'", StringComparison.Ordinal));
@@ -220,8 +220,8 @@ public class BridgeFixtureTests
         Assert.Equal(Convert.FromHexString("bacfbad0b0cf202d20523a20a5bcc5dca7f30d0a"), cp950);
         Assert.Throws<DecoderFallbackException>(() => new UTF8Encoding(false, true).GetString(cp950));
         var root = Directory.GetParent(FixturePath())!.Parent!.Parent!.FullName;
-        var bridge = File.ReadAllText(Path.Combine(root, "src", "PartitionTW.App", "Storage", "StorageBridge.ps1"));
-        var provider = File.ReadAllText(Path.Combine(root, "src", "PartitionTW.App", "Storage", "WindowsStorageProvider.cs"));
+        var bridge = File.ReadAllText(Path.Combine(root, "src", "PartitionTW.Worker", "Storage", "StorageBridge.ps1"));
+        var provider = File.ReadAllText(Path.Combine(root, "src", "PartitionTW.Worker", "Storage", "WindowsStorageProvider.cs"));
         Assert.Contains("Get-CimInstance Win32_Volume", bridge);
         Assert.Contains("DirtyBitSet", bridge);
         Assert.DoesNotContain("fsutil", bridge, StringComparison.OrdinalIgnoreCase);

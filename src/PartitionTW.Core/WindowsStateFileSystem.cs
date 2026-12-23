@@ -19,7 +19,7 @@ public sealed class WindowsStateFileSystem : IStateFileSystem
     private const uint AttributeDirectory = 0x10, AttributeReparsePoint = 0x400;
     private const uint OwnerInformation = 1, GroupInformation = 2, DaclInformation = 4;
     private const uint MoveReplaceExisting = 0x1, MoveWriteThrough = 0x8;
-    private const int ErrorFileNotFound = 2, ErrorPathNotFound = 3, ErrorAccessDenied = 5, ErrorInvalidOwner = 1307;
+    private const int ErrorFileNotFound = 2, ErrorPathNotFound = 3, ErrorAccessDenied = 5, ErrorDirNotEmpty = 145, ErrorInvalidOwner = 1307;
     // New files get an explicit owner and their own protected DACL (inheritance disabled,
     // SYSTEM and Administrators only) instead of relying on inheritance from the directory.
     private const string FileSddl = StateAclPolicy.ProtectedFileSddl;
@@ -75,12 +75,12 @@ public sealed class WindowsStateFileSystem : IStateFileSystem
         return memory.ToArray();
     }
 
-    public void WriteFileAtomic(string path, ReadOnlySpan<byte> data)
+    public void WriteFileAtomic(string path, ReadOnlySpan<byte> data, string? fileSddl = null)
     {
         const string updateError = "狀態檔無法更新，請重新開機後繼續。";
         var temporary = path + ".new";
         DeleteFile(temporary);
-        using (var handle = Open(temporary, GenericWrite | ReadControl, 0, CreateNew, WriteThrough | OpenReparsePoint, FileSddl, allowMissing: false)!)
+        using (var handle = Open(temporary, GenericWrite | ReadControl, 0, CreateNew, WriteThrough | OpenReparsePoint, fileSddl ?? FileSddl, allowMissing: false)!)
         using (var stream = new FileStream(handle, FileAccess.Write, 1, false))
         {
             stream.Write(data);
@@ -102,7 +102,7 @@ public sealed class WindowsStateFileSystem : IStateFileSystem
                 }
                 using (destination)
                 {
-                    if (destination is not null && StateAclPolicy.Check(Describe(destination), false) is { } problem)
+                    if (destination is not null && (fileSddl == StatusAcl.FileSddl ? StateAclPolicy.CheckStatus(Describe(destination), false) : StateAclPolicy.Check(Describe(destination), false)) is { } problem)
                         throw new StateSecurityException($"狀態檔安全檢查未通過（{problem}），已拒絕覆寫。");
                 }
             }
@@ -111,9 +111,10 @@ public sealed class WindowsStateFileSystem : IStateFileSystem
         }, delay);
     }
 
-    public void AppendFile(string path, ReadOnlySpan<byte> data, Func<StateObject, string?> verify)
+    public void AppendFile(string path, ReadOnlySpan<byte> data, Func<StateObject, string?> verify, string fileSddl)
     {
-        using var handle = Open(path, FileAppendData | ReadControl | FileReadAttributes | Synchronize, ShareRead, OpenAlways, WriteThrough | OpenReparsePoint, FileSddl, allowMissing: false)!;
+        // OPEN_ALWAYS: fileSddl is applied only when the file is created; an existing file is checked by handle.
+        using var handle = Open(path, FileAppendData | ReadControl | FileReadAttributes | Synchronize, ShareRead, OpenAlways, WriteThrough | OpenReparsePoint, fileSddl, allowMissing: false)!;
         if (verify(Describe(handle)) is not null) return;
         var bytes = data.ToArray();
         if (!WriteFile(handle, bytes, bytes.Length, out var written, IntPtr.Zero) || written != bytes.Length)
@@ -143,6 +144,53 @@ public sealed class WindowsStateFileSystem : IStateFileSystem
             }, delay);
         }
         finally { handle?.Dispose(); }
+    }
+
+    public void OverwriteFile(string path, ReadOnlySpan<byte> data, Func<StateObject, string?> verify, string fileSddl)
+    {
+        // OPEN_ALWAYS: the descriptor is applied only when the file is created; an existing file is checked by handle.
+        using var handle = Open(path, GenericWrite | ReadControl | FileReadAttributes, 0, OpenAlways, WriteThrough | OpenReparsePoint, fileSddl, allowMissing: false)!;
+        if (verify(Describe(handle)) is not null) return;
+        using var stream = new FileStream(handle, FileAccess.Write, 1, false);
+        stream.Position = 0;
+        stream.Write(data);
+        stream.SetLength(data.Length);
+        stream.Flush(true);
+    }
+
+    public void ZeroAndDeleteFile(string path, Func<StateObject, string?> verify)
+    {
+        using var handle = Open(path, GenericWrite | Delete | ReadControl | FileReadAttributes, 0, OpenExisting, WriteThrough | OpenReparsePoint, null, allowMissing: true);
+        if (handle is null) return;
+        var entry = Describe(handle);
+        if (entry.IsDirectory || verify(entry) is not null) return;
+        using var stream = new FileStream(handle, FileAccess.Write, 1, false);
+        var zeros = new byte[1024 * 1024];
+        var remaining = stream.Length;
+        stream.Position = 0;
+        while (remaining > 0)
+        {
+            var count = (int)Math.Min(zeros.Length, remaining);
+            stream.Write(zeros, 0, count);
+            remaining -= count;
+        }
+        stream.Flush(true);
+        var disposition = new FileDispositionInfo { DeleteFile = 1 };
+        if (!SetFileInformationByHandle(handle, 4, ref disposition, Marshal.SizeOf<FileDispositionInfo>()))
+            throw new IOException("狀態檔無法刪除。", new Win32Exception(Marshal.GetLastWin32Error()));
+        // Closing the last handle removes the (already zeroed) file.
+    }
+
+    public bool DeleteEmptyDirectory(string path, Func<StateObject, string?> verify)
+    {
+        using var handle = Open(path, Delete | ReadControl | FileReadAttributes, ShareRead | ShareWrite | ShareDelete, OpenExisting, BackupSemantics | OpenReparsePoint, null, allowMissing: true);
+        if (handle is null) return false;
+        if (verify(Describe(handle)) is not null) return false;
+        var disposition = new FileDispositionInfo { DeleteFile = 1 };
+        if (SetFileInformationByHandle(handle, 4, ref disposition, Marshal.SizeOf<FileDispositionInfo>())) return true;
+        var error = Marshal.GetLastWin32Error();
+        if (error == ErrorDirNotEmpty) return false;
+        throw new IOException("狀態資料夾無法刪除。", new Win32Exception(error));
     }
 
     public void Rename(string from, string to)

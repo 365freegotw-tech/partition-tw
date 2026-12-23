@@ -22,6 +22,16 @@ public static class PartitionRules
          string.Equals(p.Label, "系統保留", StringComparison.OrdinalIgnoreCase));
     public static bool IsBootRequiredPartition(PartitionInfo p, char? systemDrive = null) =>
         IsEfi(p) || IsMsr(p) || IsRecovery(p) || IsSystemReserved(p, systemDrive);
+    private const string BasicDataGuid = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7";
+    // A letterless GPT Basic Data partition that is protected only because it is hidden or has no default
+    // drive letter (for example the volume a merge temporarily fences while it is moved). It stays
+    // protected; this only decides that the disk bar must not call it a system or recovery partition.
+    public static bool IsHiddenDataPartition(PartitionInfo p, char? systemDrive = null) =>
+        !p.Letter.HasValue && GptGuid(p).Equals(BasicDataGuid, StringComparison.OrdinalIgnoreCase) && (p.IsHidden || p.NoDefaultDriveLetter) &&
+        !p.IsSystem && !p.IsBoot && !p.IsOem && !p.IsActive && !IsExtended(p) && !IsSystemReserved(p, systemDrive) &&
+        (p.GptAttributes & 1UL) == 0 && string.IsNullOrWhiteSpace(p.ProbeError);
+    public static string ProtectedSegmentName(PartitionInfo p, char? systemDrive = null) =>
+        IsHiddenDataPartition(p, systemDrive) ? "隱藏資料槽" : "系統／復原";
     public static string PartitionTypeName(PartitionInfo p, char? systemDrive = null) =>
         IsEfi(p) ? "EFI 系統分割區" :
         IsMsr(p) ? "MSR 保留分割區" :
@@ -182,7 +192,7 @@ public static class PartitionRules
         if (!string.IsNullOrWhiteSpace(disk.ProbeError))
             return [new(0, disk.Size, "無法讀取，資料未變更", true, false, false, true)];
         var parts = s.Partitions.Where(x => x.DiskNumber == diskNumber).OrderBy(x => x.Offset)
-            .Select(x => new LayoutSegment(x.Offset, x.Size, IsExtended(x) ? "延伸分割區" : x.Letter?.ToString() ?? (IsProtected(x, systemDrive) ? "系統／復原" : $"#{x.Number}"), IsProtected(x, systemDrive), false, IsExtended(x))).ToList();
+            .Select(x => new LayoutSegment(x.Offset, x.Size, IsExtended(x) ? "延伸分割區" : x.Letter?.ToString() ?? (IsProtected(x, systemDrive) ? ProtectedSegmentName(x, systemDrive) : $"#{x.Number}"), IsProtected(x, systemDrive), false, IsExtended(x))).ToList();
         if (after is not null)
         {
             var source = s.Partitions.SingleOrDefault(x => x.DiskNumber == diskNumber && x.Number == after.SourcePartition);

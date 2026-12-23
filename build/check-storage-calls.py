@@ -10,7 +10,7 @@ for p in files:
         found.append((str(p), "partition deletion outside DeleteService"))
     if re.search(r"(?i)\bClear-Disk\b", source):
         found.append((str(p), "Clear-Disk"))
-service = Path("src/PartitionTW.App/Storage/DeleteService.ps1").read_text(encoding="utf-8")
+service = Path("src/PartitionTW.Worker/Storage/DeleteService.ps1").read_text(encoding="utf-8")
 if len(re.findall(r"(?i)\bRemove-Partition\b", service)) != 1:
     found.append(("DeleteService.ps1", "expected one Remove-Partition call"))
 if found:

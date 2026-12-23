@@ -13,7 +13,7 @@ function Get-SystemTool([string]$Name) {
 
 $script:BridgeTargets = [hashtable]::new(@{
   'read-disks' = 'None'; 'read-letters' = 'None'; 'letter-free' = 'None'
-  'recovery-info' = 'None'; 'winre-size' = 'None'; 'recovery-disable' = 'None'
+  'recovery-info' = 'None'; 'winre-size' = 'None'; 'winre-hash' = 'None'; 'recovery-disable' = 'None'
   'recovery-enable' = 'None'; 'schedule' = 'None'; 'repair' = 'None'
   'read-disk' = 'Disk'; 'read-partitions' = 'Disk'; 'create' = 'Disk'; 'recovery-create' = 'Disk'
   'read-safety' = 'PartitionRead'; 'read-volume' = 'PartitionRead'; 'read-limits' = 'PartitionRead'
@@ -52,7 +52,7 @@ function Assert-BridgeRequest([string]$Action, [string]$DiskNumber, [string]$Par
     { $_ -cin @('create','recovery-create') } { (Test-BridgePositiveNumber $Value) -and (Test-BridgePositiveNumber $Extra); break }
     'format' { $Value -cmatch '^(?:NTFS|exFAT)\z' -and $noExtra; break }
     'label' { $Value.Length -le 32 -and $Value -cnotmatch '[\p{Cc}\\/:*?"<>|]' -and $noExtra; break }
-    'winre-size' {
+    { $_ -cin @('winre-size','winre-hash') } {
       ($Value.Length -eq 0 -or ($Value -cnotmatch '[^\x00-\x7f]' -and
         [regex]::IsMatch($Value, '^\\\\\?\\GLOBALROOT\\device\\harddisk[0-9]{1,4}\\partition[0-9]{1,4}\\Recovery\\WindowsRE\z', 'IgnoreCase, CultureInvariant'))) -and $noExtra
       break

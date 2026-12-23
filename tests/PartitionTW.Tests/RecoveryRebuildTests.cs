@@ -2,7 +2,7 @@ using PartitionTW.Core;
 
 namespace PartitionTW.Tests;
 
-public class RecoveryRebuildTests
+public partial class RecoveryRebuildTests
 {
     private const ulong G = PartitionRules.GiB;
     private const string Data = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7";
@@ -129,9 +129,12 @@ public class RecoveryRebuildTests
         public bool Ac = true;
         public bool BadScan;
         public VolumeProbe ProbeState = new(false, HibernationState.None, []);
+        // Steps plus reads of the staged image hash, in call order.
+        public List<string> Order = [];
         private void Step(string name, Action change)
         {
             Steps.Add(name);
+            Order.Add(name);
             if (FailAt == name && !FailAfterMutation) throw new InvalidOperationException("simulated " + name);
             change();
             if (FailAt == name) throw new InvalidOperationException("simulated " + name);
@@ -151,12 +154,23 @@ public class RecoveryRebuildTests
         public VolumeProbe Probe(char letter) => ProbeState;
         public string WinReInfo() => $"Windows RE status: {(Enabled ? "Enabled" : "Disabled")}\nWindows RE location: {(Enabled ? $@"\\?\GLOBALROOT\device\harddisk0\partition{LocationPart}\Recovery\WindowsRE" : "")}";
         public ulong WinReImageSize(string location) => location.Length == 0 ? Staged ? ImageSize : 0 : ImageSize;
+        public string ImageHash = new('b', 64);
+        public string? StagedHash, CopyHash;
+        public List<string> HashReads = [];
+        public string WinReImageSha256(string location)
+        {
+            HashReads.Add(location);
+            if (location.Length == 0) Order.Add("StagedHash");
+            if (location.Length == 0) return Staged ? StagedHash ?? ImageHash : throw new IOException("winre.wim is missing");
+            return Registered is { } part && location.Contains($"partition{part}\\", StringComparison.Ordinal) ? CopyHash ?? ImageHash : ImageHash;
+        }
         public bool StandardRecoveryOnly(int disk, int partition) => Standard;
         public void DisableWinRe() => Step("Disable", () => { Enabled = false; Staged = !DisableLeavesImageOnRecovery; });
         public void StageWinReImage(int disk, int partition)
         {
             if (!Staged) Step("StageImage", () => Staged = true);
         }
+        public string FlushStagedWinRe() { Step("Flush", () => { }); return "volume=C: file=flushed"; }
         public void EnableWinRe() => Step("Enable", () => { Enabled = true; LocationPart = Registered ?? (State.Partitions.Any(p => p.Number == 2 && p.Offset == 101 * G) ? 2 : 1); });
         public void DeleteRecovery(int disk, int partition, ulong offset, ulong size, string diskIdentity) => Step("DeleteRecovery", () => State = State with { Partitions = State.Partitions.Where(p => p.Offset != offset).Select(p => p with { SupportedMax = 201 * G }).ToArray() });
         public int CreateRecovery(int disk, ulong offset, ulong size)
@@ -189,7 +203,7 @@ public class RecoveryRebuildTests
         Assert.Null(store.Value);
         Assert.Equal(G, fake.State.Partitions.Single(p => p.Letter == 'C').Offset);
         Assert.Equal(199 * G, fake.State.Partitions.Single(p => p.Letter == 'C').Size);
-        Assert.Equal(["Disable", "DeleteRecovery", "Resize", "CreateRecovery", "Prepare", "Register", "Enable", "Scan"], fake.Steps);
+        Assert.Equal(["Disable", "Flush", "DeleteRecovery", "Resize", "CreateRecovery", "Prepare", "Register", "Enable", "Scan"], fake.Steps);
         Assert.Contains("Disabled", store.Stages);
         Assert.Contains("Deleted", store.Stages);
         Assert.Contains("Expanded", store.Stages);

@@ -42,15 +42,50 @@ public sealed class MemoryStateFileSystem : IStateFileSystem
         return ReadFilter is null ? n.Data.ToArray() : ReadFilter(path, n.Data.ToArray());
     }
 
-    public void WriteFileAtomic(string path, ReadOnlySpan<byte> data)
+    public void WriteFileAtomic(string path, ReadOnlySpan<byte> data, string? fileSddl = null)
     {
-        Nodes[Key(path)] = new Node { Sddl = StateAclPolicy.ProtectedFileSddl, Data = data.ToArray() };
+        Nodes[Key(path)] = new Node { Sddl = fileSddl ?? StateAclPolicy.ProtectedFileSddl, Data = data.ToArray() };
         Operations.Add("write " + path);
     }
 
-    public void AppendFile(string path, ReadOnlySpan<byte> data, Func<StateObject, string?> verify)
+    // In-place rewrite of one file object: the node instance is kept, only its bytes change.
+    public void OverwriteFile(string path, ReadOnlySpan<byte> data, Func<StateObject, string?> verify, string fileSddl)
     {
-        if (!Nodes.TryGetValue(Key(path), out var n)) Nodes[Key(path)] = n = new Node { Sddl = StateAclPolicy.ProtectedFileSddl };
+        if (!Nodes.TryGetValue(Key(path), out var n)) Nodes[Key(path)] = n = new Node { Sddl = fileSddl };
+        if (verify(Describe(n)) is not null) return;
+        n.Data = data.ToArray();
+        Overwrites++;
+        Operations.Add("overwrite " + path);
+    }
+
+    public void ZeroAndDeleteFile(string path, Func<StateObject, string?> verify)
+    {
+        if (!Nodes.TryGetValue(Key(path), out var n) || n.IsDirectory) return;
+        if (verify(Describe(n)) is not null) return;
+        Array.Clear(n.Data);
+        Zeroed.Add((path, n.Data.ToArray()));
+        Nodes.Remove(Key(path));
+        Operations.Add("zero-delete " + path);
+    }
+
+    public bool DeleteEmptyDirectory(string path, Func<StateObject, string?> verify)
+    {
+        if (!Nodes.TryGetValue(Key(path), out var n)) return false;
+        if (verify(Describe(n)) is not null) return false;
+        var prefix = Key(path) + Path.DirectorySeparatorChar;
+        if (Nodes.Keys.Any(x => x.StartsWith(prefix, StringComparison.Ordinal))) return false;
+        Nodes.Remove(Key(path));
+        Operations.Add("rmdir " + path);
+        return true;
+    }
+
+    public int Overwrites;
+    public readonly List<(string Path, byte[] Data)> Zeroed = [];
+    public Node? Find(string path) => Nodes.GetValueOrDefault(Key(path));
+
+    public void AppendFile(string path, ReadOnlySpan<byte> data, Func<StateObject, string?> verify, string fileSddl)
+    {
+        if (!Nodes.TryGetValue(Key(path), out var n)) Nodes[Key(path)] = n = new Node { Sddl = fileSddl };
         if (verify(Describe(n)) is not null) return;
         n.Data = [.. n.Data, .. data.ToArray()];
     }

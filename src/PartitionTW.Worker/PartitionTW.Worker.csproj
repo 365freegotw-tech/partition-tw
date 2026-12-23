@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Elevated single-task worker: requireAdministrator, no network, no browser, no listening endpoint.
+       It is started on demand by the application, re-reads the disk, asks for confirmation in its own
+       High-IL window, performs one task, reports a summary through the caller's pipe and exits. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting><RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Same WindowsDesktop runtime profile family as the WPF application so a merged self-contained
+         folder contains one consistent set of framework files. Used for the progress window. -->
+    <UseWindowsForms>true</UseWindowsForms><UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest><Version>0.4.0</Version>
+    <AssemblyName>PartitionTW.Worker</AssemblyName><RootNamespace>PartitionTW.Worker</RootNamespace>
+    <AssemblyTitle>PartitionTW Worker</AssemblyTitle><Product>PartitionTW</Product><Company>keelungIT</Company>
+    <Copyright>Copyright (c) 2026 keelungIT</Copyright>
+    <SatelliteResourceLanguages>en;zh-Hant</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="..\PartitionTW.Core\PartitionTW.Core.csproj" /></ItemGroup>
+  <!-- The elevated storage layer (Storage\*.cs) lives only in this project. The bridge scripts are embedded in the
+       signed executable and materialized into the administrator-only state directory at run time; they are never
+       copied to the output folder. The zh-TW/en text table is shared with the application (plain strings only). -->
+  <ItemGroup>
+    <EmbeddedResource Include="Storage\*.ps1" LogicalName="PartitionTW.Bridge.%(Filename)%(Extension)" />
+    <None Remove="Storage\*.ps1" />
+    <Compile Include="..\PartitionTW.App\L.cs" Link="L.cs" />
+  </ItemGroup>
+</Project>

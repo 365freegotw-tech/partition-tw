@@ -110,11 +110,12 @@ public static class HibernationStateDetector
 }
 public sealed record VolumeProbe(bool OtherWindows, HibernationState Hibernation, IReadOnlyList<string> TopFolders);
 public sealed record ScanResult(int Disk, int Partition, char? Letter, bool HasErrors, string Message);
-public sealed record DiskInfo(int Number, ulong Size, PartitionStyle Style, string BusType, bool IsDynamic, bool IsStorageSpaces, bool IsRaid, bool IsOffline, bool IsReadOnly, string? ProbeError = null, string? Identity = null);
+public sealed record DiskInfo(int Number, ulong Size, PartitionStyle Style, string BusType, bool IsDynamic, bool IsStorageSpaces, bool IsRaid, bool IsOffline, bool IsReadOnly, string? ProbeError = null, string? Identity = null, string? Model = null, Guid? GptDiskId = null);
 public sealed record PartitionInfo(int DiskNumber, int Number, ulong Offset, ulong Size, char? Letter, string FileSystem, string Label,
     ulong FreeBytes, string GptType, int MbrType, bool IsSystem, bool IsBoot, bool IsHidden, bool IsReadOnly,
     bool IsOffline, bool NoDefaultDriveLetter, bool IsActive, bool IsOem, bool IsDirty, bool IsEncrypted,
-    ulong SupportedMin, ulong SupportedMax, bool IsPrimary = true, bool IsPageFile = false, string? DirtyError = null, string? ProbeError = null, bool OtherWindows = false);
+    ulong SupportedMin, ulong SupportedMax, bool IsPrimary = true, bool IsPageFile = false, string? DirtyError = null, string? ProbeError = null, bool OtherWindows = false,
+    Guid? PartitionGuid = null, ulong GptAttributes = 0);
 public sealed record StorageSnapshot(IReadOnlyList<DiskInfo> Disks, IReadOnlyList<PartitionInfo> Partitions, IReadOnlyList<char>? UsedLetters = null, bool UsedLettersKnown = true)
 {
     public static StorageSnapshot FromJson(string json) => StorageJson.ReadSnapshot(json);

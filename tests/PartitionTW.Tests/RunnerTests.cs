@@ -1,7 +1,7 @@
 using PartitionTW.Core;
 
 namespace PartitionTW.Tests;
-public class RunnerTests
+public partial class RunnerTests
 {
     private const ulong G = PartitionRules.GiB;
     private static PartitionInfo Part(int number = 1, ulong offset = G, ulong size = 100 * G, char? letter = 'C') =>

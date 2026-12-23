@@ -13,4 +13,5 @@ g-*.log
 .checkpoints/
 SAVEPOINT.md
 HANDOFF.json
-docs/
+docs/*
+!docs/SECURITY-ARCHITECTURE.md

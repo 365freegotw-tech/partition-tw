@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Package version override (e.g. 0.3.0 or 0.3.0.0)'
+        description: 'Package version override (e.g. 0.4.0 or 0.4.0.0)'
         type: string
         required: false
   push:
@@ -17,11 +17,28 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: python build/check-storage-calls.py
-      - run: dotnet test tests/PartitionTW.Tests -c Release
+      - run: dotnet test tests/PartitionTW.Tests -c Release --logger "trx;LogFileName=partitiontw-tests.trx" --results-directory publish/test-results
       - run: dotnet test tests/PartitionTW.Windows.Tests -c Release
+      - name: Test PowerShell storage guards
+        shell: powershell
+        run: ./tests/RecoverySafety.Tests.ps1
       - name: Publish
         shell: bash
         run: bash build/publish.sh
+      - name: Verify execution levels and portable payload
+        shell: pwsh
+        run: ./scripts/verify-security.ps1 -PackageDir publish/PartitionTW
+      - name: Summarize automated tests
+        shell: pwsh
+        run: |
+          [xml]$trx = Get-Content publish/test-results/partitiontw-tests.trx -Raw
+          $counts = $trx.TestRun.ResultSummary.Counters
+          "PartitionTW tests — $($counts.passed) passed, $($counts.failed) failed, $($counts.notExecuted) skipped." >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PartitionTW-test-results
+          path: publish/test-results/*.trx
       - name: Build Store MSIX
         if: vars.STORE_IDENTITY_NAME != ''
         shell: pwsh
@@ -41,7 +58,7 @@ jobs:
             }
           }
           if ($version -notmatch '^v?(?<release>[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})(\.0)?$') {
-            throw "Expected a version such as 0.3.0 or 0.3.0.0, got: $version"
+            throw "Expected a version such as 0.4.0 or 0.4.0.0, got: $version"
           }
           $release = [version]$Matches.release
           if ($release.Major -gt 65535 -or $release.Minor -gt 65535 -or $release.Build -gt 65535) {

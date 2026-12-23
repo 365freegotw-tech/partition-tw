@@ -1,7 +1,7 @@
 ﻿# Behavior tests against the production PowerShell guards; no disks are mounted or modified.
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot '..\src\PartitionTW.App\Storage\PartitionGuards.ps1')
-. (Join-Path $PSScriptRoot '..\src\PartitionTW.App\Storage\RecoverySafety.ps1')
+. (Join-Path $PSScriptRoot '..\src\PartitionTW.Worker\Storage\PartitionGuards.ps1')
+. (Join-Path $PSScriptRoot '..\src\PartitionTW.Worker\Storage\RecoverySafety.ps1')
 # Tools are resolved through Get-SystemTool and the staged image through $script:SystemDirectory;
 # both are redirected to a temporary test tree here.
 function Get-SystemTool([string]$Name) { $Name }
@@ -51,6 +51,8 @@ try {
     @('recovery-info', -1, -1, '', ''),
     @('winre-size', -1, -1, '', ''),
     @('winre-size', -1, -1, '\\?\globalroot\Device\HardDisk0\Partition4\Recovery\WindowsRE', ''),
+    @('winre-hash', -1, -1, '', ''),
+    @('winre-hash', -1, -1, '\\?\globalroot\Device\HardDisk0\Partition4\Recovery\WindowsRE', ''),
     @('recovery-standard', 0, 4, '', ''),
     @('recovery-disable', -1, -1, '', ''),
     @('recovery-stage', 0, 4, '', ''),
@@ -62,7 +64,7 @@ try {
   )
   foreach ($request in $valid) { Check-Bridge @request }
   $actions = @($valid | ForEach-Object { $_[0] } | Sort-Object -Unique)
-  if ($actions.Count -ne 27 -or @(Compare-Object $actions @($script:BridgeTargets.Keys) -CaseSensitive).Count -ne 0) {
+  if ($actions.Count -ne 28 -or @(Compare-Object $actions @($script:BridgeTargets.Keys) -CaseSensitive).Count -ne 0) {
     throw 'Bridge test cases must cover all actions'
   }
 

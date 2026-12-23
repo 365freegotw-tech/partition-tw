@@ -2,7 +2,7 @@ using PartitionTW.Core;
 
 namespace PartitionTW.Tests;
 
-public class MergeRunnerTests
+public partial class MergeRunnerTests
 {
     private const ulong M = PartitionRules.MiB;
     private static readonly Guid Type = Guid.Parse("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7");
@@ -26,18 +26,67 @@ public class MergeRunnerTests
              new(2, 2 * M, 2 * M, Guid.Parse("22222222-2222-2222-2222-222222222222"), Type, 0x100, "Data")]);
         public bool FailCommit;
         public int Locks;
+        // Fenced-volume resume: calls to LockAndDismountPartition, an injected lock failure, and the number of
+        // lock handles currently held (letter or partition).
+        public readonly List<(int Disk, int Number, ulong Offset, ulong Size)> PartitionLocks = [];
+        public bool FailPartitionLock;
+        public int Held;
+        public readonly List<bool> HeldAtLayoutWrite = [];
+        // Models Windows' raw write protection: a raw write that overlaps a partition in the layout is refused unless a
+        // volume lock is held. A hidden (fenced) volume is still mounted by Windows after a restart.
+        public bool ProtectMountedVolumes;
         public bool IsOnAcPower() => true;
         public DiskLayout ReadLayout(int disk) => Layout;
         public IDisposable LockAndDismount(char letter)
         {
             Locks++;
             if (failLock) throw new IOException("volume in use");
-            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return new HeldLock(this);
         }
-        public Stream OpenDisk(int disk) => new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        public IDisposable LockAndDismountPartition(int disk, int partitionNumber, ulong expectedOffset, ulong expectedSize)
+        {
+            PartitionLocks.Add((disk, partitionNumber, expectedOffset, expectedSize));
+            if (FailPartitionLock) throw new IOException("FSCTL_LOCK_VOLUME refused (5)");
+            var live = Layout.Partitions.SingleOrDefault(x => x.Number == partitionNumber);
+            if (live is null || live.Offset != expectedOffset || live.Size != expectedSize)
+                throw new IOException("geometry mismatch");
+            return new HeldLock(this);
+        }
+        private sealed class HeldLock : IDisposable
+        {
+            private Fake? owner;
+            public HeldLock(Fake owner) { this.owner = owner; owner.Held++; }
+            public void Dispose() { if (owner is not null) owner.Held--; owner = null; }
+        }
+        public Stream OpenDisk(int disk)
+        {
+            var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            return ProtectMountedVolumes ? new ProtectedDisk(file, this) : file;
+        }
+        private sealed class ProtectedDisk(FileStream inner, Fake owner) : Stream
+        {
+            public override bool CanRead => inner.CanRead;
+            public override bool CanSeek => inner.CanSeek;
+            public override bool CanWrite => inner.CanWrite;
+            public override long Length => inner.Length;
+            public override long Position { get => inner.Position; set => inner.Position = value; }
+            public override void Flush() => inner.Flush();
+            public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+            public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                var start = (ulong)inner.Position;
+                if (owner.Held == 0 && owner.Layout.Partitions.Any(x => x.Offset < start + (ulong)count && start < x.Offset + x.Size))
+                    throw new IOException("原始磁碟寫入失敗：存取被拒。");
+                inner.Write(buffer, offset, count);
+            }
+            protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
+        }
         public void SetPartition(int disk, LayoutPartition expected, ulong offset, ulong attributes)
         {
             var old = Layout.Partitions.Single(x => x.Id == expected.Id);
+            HeldAtLayoutWrite.Add(Held > 0);
             Assert.Equal(expected, old);
             if (FailCommit && offset != old.Offset) { FailCommit = false; throw new IOException("interrupted before table write"); }
             Layout = Layout with { Partitions = Layout.Partitions.Select(x => x.Id == old.Id ? x with { Offset = offset, Attributes = attributes } : x).ToArray() };
@@ -68,11 +117,30 @@ public class MergeRunnerTests
         public string WinReInfo() => $"Windows RE status: {(WinReEnabled ? "Enabled" : "Disabled")}\nWindows RE location: " +
             (WinReEnabled ? $@"\\?\GLOBALROOT\device\harddisk0\partition{WinRePartition}\Recovery\WindowsRE" : "");
         public ulong WinReImageSize(string location) => PartitionRules.GiB / 2;
+        public string ImageHash = new('a', 64);
+        public string? StagedHash;
+        // Ordered WinRE calls: Disable, StagedHash (a read of the staged copy), Flush, DeleteRecovery, Register, CopyHash, Enable.
+        public readonly List<string> Calls = [];
+        public string? CopyHash;
+        public string WinReImageSha256(string location)
+        {
+            Calls.Add(location.Length == 0 ? "StagedHash" : location.Contains($"partition{RegisteredPartition}\\", StringComparison.Ordinal) ? "CopyHash" : "SourceHash");
+            return location.Length == 0 ? StagedHash ?? ImageHash
+                : CopyHash is not null && location.Contains($"partition{RegisteredPartition}\\", StringComparison.Ordinal) ? CopyHash : ImageHash;
+        }
         public bool StandardRecoveryOnly(int disk, int partition) => WinReEnabled || !FailStandardAfterDisable;
-        public void DisableWinRe() => WinReEnabled = false;
+        public void DisableWinRe() { Calls.Add("Disable"); WinReEnabled = false; }
         public void StageWinReImage(int disk, int partition) { }
+        public Exception? FlushFailure;
+        public string FlushStagedWinRe()
+        {
+            Calls.Add("Flush");
+            if (FlushFailure is not null) throw FlushFailure;
+            return "volume=C: file=flushed";
+        }
         public void EnableWinRe()
         {
+            Calls.Add("Enable");
             EnableCalls++;
             if (FailEnable) throw new IOException("enable unavailable");
             WinReEnabled = true;
@@ -80,6 +148,7 @@ public class MergeRunnerTests
         }
         public void DeleteRecovery(int disk, int partition, ulong offset, ulong size, string identity)
         {
+            Calls.Add("DeleteRecovery");
             Layout = Layout with { Partitions = Layout.Partitions.Where(x => x.Offset != offset).ToArray() };
             Snapshot = Snapshot with { Partitions = Snapshot.Partitions.Where(x => x.Offset != offset).ToArray() };
         }
@@ -96,7 +165,7 @@ public class MergeRunnerTests
             Layout = Layout with { Partitions = Layout.Partitions.Select(x => x.Number == partition ? x with { Type = type, Attributes = 0x8000000000000001 } : x).ToArray() };
             Snapshot = Snapshot with { Partitions = Snapshot.Partitions.Select(x => x.Number == partition ? x with { GptType = type.ToString(), Label = "Recovery" } : x).ToArray() };
         }
-        public void RegisterRecovery(int disk, int partition) => RegisteredPartition = partition;
+        public void RegisterRecovery(int disk, int partition) { Calls.Add("Register"); RegisteredPartition = partition; }
     }
 
     private static (Fake Fake, Store Store, MergePlan Plan, string Dir) Setup(bool failLock = false, string? lockDetails = null)
@@ -207,10 +276,15 @@ public class MergeRunnerTests
             fake.FailCommit = true;
             Assert.False(Runner(fake, store, dir).Start(fake.Snapshot, plan, new(true)).Succeeded);
             Assert.Equal(before.Offset, fake.Layout.Partitions[1].Offset);
-            Assert.Equal(before.Attributes, fake.Layout.Partitions[1].Attributes);
+            // G2: the half-moved partition stays hidden with no drive letter until the final layout write.
+            Assert.Equal(before.Attributes | MergeRunner.Fence, fake.Layout.Partitions[1].Attributes);
+            Assert.Null(fake.Snapshot.Partitions.Single(x => x.Number == 2).Letter);
             Assert.Equal(1, fake.Locks);
             Assert.True(Runner(fake, store, dir).Continue(store.Value!).Succeeded);
-            Assert.Equal(2, fake.Locks);
+            Assert.Equal(1, fake.Locks);
+            // Windows may mount NTFS on the hidden volume at boot, so the resume locks it by partition number.
+            Assert.Equal((0, 2, before.Offset, before.Size), Assert.Single(fake.PartitionLocks));
+            Assert.Equal(0, fake.Held);
             var moved = fake.Layout.Partitions[1];
             Assert.Equal(plan.Steps[0].DestinationOffset, moved.Offset);
             Assert.Equal((before.Id, before.Type, before.Attributes, before.Name, before.Size),

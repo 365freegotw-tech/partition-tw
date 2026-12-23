@@ -9,7 +9,8 @@ internal sealed class DeleteService(IStorageProvider provider, char? systemDrive
         var info = WinReInfo.Parse(recovery.WinReInfo());
         if (disk.Identity != plan.DiskIdentity || part.Offset != plan.RecoveryOffset || part.Size != plan.RecoverySize ||
             !PartitionRules.IsRecovery(part) || part.IsOem || part.Letter.HasValue || info.Enabled ||
-            recovery.WinReImageSize("") != plan.ImageBytes || !recovery.StandardRecoveryOnly(disk.Number, part.Number))
+            recovery.WinReImageSize("") != plan.ImageBytes || !recovery.StandardRecoveryOnly(disk.Number, part.Number) ||
+            plan.ImageSha256 is not null && !WinReImage.Same(recovery.WinReImageSha256(""), plan.ImageSha256))
             throw new InvalidOperationException("復原分割區刪除白名單檢查未通過。");
         recovery.DeleteRecovery(disk.Number, part.Number, part.Offset, part.Size, disk.Identity!);
     }

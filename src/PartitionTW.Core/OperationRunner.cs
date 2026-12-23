@@ -8,6 +8,37 @@ public sealed record RunResult(bool Succeeded, string Message, StorageSnapshot C
 public sealed class OperationRunner(IStorageProvider provider, char? systemDrive, IVolumeProbe? probe = null, IPendingCreateStore? pendingStore = null, IPendingRecoveryStore? recoveryStore = null)
 {
     public static bool CanClose(bool running) => !running;
+    internal IFaultPoint? Faults { get; set; }
+    public Action<string>? Log { get; init; }
+
+    // §5.6 cases 1 and 3 for an interrupted create.
+    public static AbandonDecision CheckAbandon(PendingCreate pending, StorageSnapshot all)
+    {
+        var request = pending.Request;
+        var disk = all.Disks.SingleOrDefault(x => !string.IsNullOrWhiteSpace(x.Identity) &&
+            string.Equals(x.Identity, pending.DiskIdentity, StringComparison.OrdinalIgnoreCase));
+        if (disk is null)
+            return all.Disks.Any(x => x.ProbeError is not null || string.IsNullOrWhiteSpace(x.Identity))
+                ? AbandonDecision.Deny("無法確認所有磁碟的識別碼，不能放棄。請重新掃描。")
+                : AbandonDecision.Allow(AbandonCase.DiskMissing);
+        if (pending.Stage is not ("ShrinkStarted" or "Shrunk") || pending.CreatedPartition is not null)
+            return AbandonDecision.Deny("新槽可能已經建立，不能放棄。請按「檢查並繼續」或選擇併回原槽。");
+        var offset = pending.SourceOffset + pending.OriginalSize - request.Bytes;
+        if (all.Partitions.Any(x => x.DiskNumber == disk.Number && x.Offset < offset + request.Bytes && x.Offset + x.Size > offset &&
+            !(x.Number == request.SourcePartition && x.Offset == pending.SourceOffset)))
+            return AbandonDecision.Deny("新槽可能已經建立，不能放棄。請按「檢查並繼續」或選擇併回原槽。");
+        return AbandonDecision.Allow(AbandonCase.CreateNotStarted);
+    }
+
+    public RunResult Abandon(PendingCreate pending, StorageSnapshot all)
+    {
+        var decision = CheckAbandon(pending, all);
+        if (!decision.Allowed) return new(false, decision.Reason, all, Incomplete: true);
+        pendingStore?.Clear();
+        return new(true, decision.Case == AbandonCase.CreateNotStarted
+            ? "已放棄未完成的建立紀錄；壓縮出的未配置空間會保留，之後可再建立新槽或併回原槽。"
+            : "已放棄未完成的建立紀錄。", all);
+    }
     private StorageSnapshot ReadTarget(StorageSnapshot previous, int disk, int partition, ulong offset, Action<string>? log)
     {
         for (var attempt = 1; attempt <= 3; attempt++)
@@ -95,6 +126,21 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
             if (matching.Length > 1 || matching.Length == 1 && matching[0].Size != request.Bytes)
                 throw new InvalidOperationException("預期位置已有不同分割區。");
             var created = matching.SingleOrDefault();
+            if (created is not null && pending.CreatedPartition is null && pending.Stage == "Creating" && pending.ExistingOffsets is { } before)
+            {
+                // G1: power was lost after New-Partition but before "Created" was saved. Adopt the partition only
+                // when it is the single new entry at the planned start and size, raw and without a drive letter.
+                var now = current.Partitions.Where(x => x.DiskNumber == request.DiskNumber).Select(x => x.Offset).ToHashSet();
+                var expected = before.Append(offset).ToHashSet();
+                if (now.SetEquals(expected) && !before.Contains(offset) && created.Letter is null && !created.IsBoot && !created.IsSystem &&
+                    !created.IsEncrypted && created.FileSystem is "" or "RAW" or "Unknown")
+                {
+                    progress?.Invoke("確認中斷前已建立的新分割區");
+                    Log?.Invoke($"CREATE adopt partition={created.Number} offset={offset} size={request.Bytes}");
+                    pending = pending with { Stage = "Created", CreatedPartition = created.Number };
+                    pendingStore?.Save(pending);
+                }
+            }
             if (created is not null && (pending.CreatedPartition != created.Number || pending.Stage is "Shrunk" or "ShrinkStarted"))
                 throw new InvalidOperationException("新分割區身分無法確認，停止避免覆寫。");
             if (restoreOriginal)
@@ -118,11 +164,14 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 var check = PartitionRules.Check(current with { UsedLettersKnown = true }, request with { SourcePartition = 0, Offset = offset }, systemDrive);
                 if (!check.Allowed) throw new InvalidOperationException(check.Reason);
                 progress?.Invoke("繼續建立新槽");
-                pending = pending with { Stage = "Creating" };
+                pending = pending with { Stage = "Creating", ExistingOffsets = current.Partitions.Where(x => x.DiskNumber == request.DiskNumber).Select(x => x.Offset).Distinct().ToArray() };
                 pendingStore?.Save(pending);
+                Faults?.Hit("create.after-creating-save");
                 var number = provider.Create(request.DiskNumber, offset, request.Bytes);
+                Faults?.Hit("create.after-new-partition");
                 pending = pending with { Stage = "Created", CreatedPartition = number };
                 pendingStore?.Save(pending);
+                Faults?.Hit("create.after-created-save");
                 current = ReadTarget(current, request.DiskNumber, request.SourcePartition, offset, progress);
                 VerifySource();
                 created = current.Partitions.SingleOrDefault(x => x.DiskNumber == request.DiskNumber && x.Number == number && x.Offset == offset && x.Size == request.Bytes)
@@ -140,6 +189,7 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 pending = pending with { Stage = "Formatting" };
                 pendingStore?.Save(pending);
                 provider.Format(request.DiskNumber, created.Number, request.FileSystem);
+                Faults?.Hit("create.after-format");
                 current = ReadTarget(current, request.DiskNumber, created.Number, pending.SourceOffset, progress);
                 VerifySource();
                 created = current.Partitions.Single(x => x.DiskNumber == request.DiskNumber && x.Number == created.Number);
@@ -149,6 +199,7 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
             if (created.Label != request.Label)
             {
                 provider.SetLabel(request.DiskNumber, created.Number, request.Label);
+                Faults?.Hit("create.after-label");
                 current = ReadTarget(current, request.DiskNumber, created.Number, pending.SourceOffset, progress);
                 VerifySource();
                 created = current.Partitions.Single(x => x.DiskNumber == request.DiskNumber && x.Number == created.Number);
@@ -159,6 +210,7 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 if (created.Letter.HasValue || !request.Letter.HasValue || !provider.IsLetterAvailable(request.Letter.Value))
                     throw new InvalidOperationException("新槽代號已被使用或變更。");
                 provider.SetLetter(request.DiskNumber, created.Number, request.Letter.Value);
+                Faults?.Hit("create.after-letter");
                 current = ReadTarget(current, request.DiskNumber, created.Number, pending.SourceOffset, progress);
                 VerifySource();
                 created = current.Partitions.Single(x => x.DiskNumber == request.DiskNumber && x.Number == created.Number);
@@ -168,7 +220,7 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
             pendingStore?.Clear();
             return new(true, "新槽建立完成。", current, scans);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!FaultPoints.IsSimulated(ex))
         {
             return new(false, $"未完成操作仍保留：{ex.Message}", current, scans, true);
         }
@@ -255,10 +307,13 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 if (pendingStore is not null && string.IsNullOrWhiteSpace(diskIdentity)) return Stop("無法取得目標磁碟識別，不能安全記錄未完成操作。");
                 pending = new(request, source.Size, source.Offset, source.Letter, "ShrinkStarted", DiskIdentity: diskIdentity);
                 pendingStore?.Save(pending);
+                Faults?.Hit("create.after-shrinkstarted-save");
                 progress?.Invoke("壓縮來源分割區");
                 provider.Resize(request.DiskNumber, request.SourcePartition, source.Size - request.Bytes);
+                Faults?.Hit("create.after-shrink");
                 pending = pending with { Stage = "Shrunk" };
                 pendingStore?.Save(pending);
+                Faults?.Hit("create.after-shrunk-save");
                 current = ReadTarget(current, request.DiskNumber, request.SourcePartition, offset, progress);
                 var now = current.Partitions.Single(x => x.DiskNumber == request.DiskNumber && x.Number == request.SourcePartition);
                 if (!Known(current, request.DiskNumber, request.SourcePartition) || now.Size != source.Size - request.Bytes || now.Offset != source.Offset) return Stop("壓縮後讀回大小或位置不符。");
@@ -271,9 +326,15 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 return Stop("未配置空間已變更。");
             progress?.Invoke("建立新分割區");
             var previousNumbers = current.Partitions.Where(x => x.DiskNumber == request.DiskNumber).Select(x => x.Number).ToHashSet();
-            if (pending is not null) { pending = pending with { Stage = "Creating" }; pendingStore?.Save(pending); }
+            if (pending is not null)
+            {
+                pending = pending with { Stage = "Creating", ExistingOffsets = current.Partitions.Where(x => x.DiskNumber == request.DiskNumber).Select(x => x.Offset).Distinct().ToArray() };
+                pendingStore?.Save(pending);
+                Faults?.Hit("create.after-creating-save");
+            }
             var createdNumber = provider.Create(request.DiskNumber, offset, request.Bytes);
-            if (pending is not null) { pending = pending with { Stage = "Created", CreatedPartition = createdNumber }; pendingStore?.Save(pending); }
+            Faults?.Hit("create.after-new-partition");
+            if (pending is not null) { pending = pending with { Stage = "Created", CreatedPartition = createdNumber }; pendingStore?.Save(pending); Faults?.Hit("create.after-created-save"); }
             current = ReadTarget(current, request.DiskNumber, request.SourcePartition, offset, progress);
             var created = current.Partitions.Where(x => x.DiskNumber == request.DiskNumber && x.Number == createdNumber &&
                 !previousNumbers.Contains(x.Number) && x.Offset == offset && x.Size == request.Bytes).ToArray();
@@ -287,7 +348,9 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 !string.IsNullOrEmpty(created[0].FileSystem) && !created[0].FileSystem.Equals("RAW", StringComparison.OrdinalIgnoreCase) && !created[0].FileSystem.Equals("Unknown", StringComparison.OrdinalIgnoreCase)) return Stop("新分割區讀回狀態不符，未進行格式化。");
             var number = created[0].Number;
             progress?.Invoke("格式化新分割區");
+            if (pending is not null) { pending = pending with { Stage = "Formatting" }; pendingStore?.Save(pending); }
             provider.Format(request.DiskNumber, number, request.FileSystem);
+            Faults?.Hit("create.after-format");
             current = ReadTarget(current, request.DiskNumber, number, source?.Offset ?? 0, progress);
             var formatted = current.Partitions.Single(x => x.DiskNumber == request.DiskNumber && x.Number == number);
             if (!Known(current, request.DiskNumber, number) || formatted.Offset != offset || formatted.Size != request.Bytes ||
@@ -297,12 +360,14 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
                 return Stop("格式化後來源起點 Offset 改變。");
             progress?.Invoke("設定標籤");
             provider.SetLabel(request.DiskNumber, number, request.Label);
+            Faults?.Hit("create.after-label");
             current = ReadTarget(current, request.DiskNumber, number, source?.Offset ?? 0, progress);
             if (!Known(current, request.DiskNumber, number) || current.Partitions.Single(x => x.DiskNumber == request.DiskNumber && x.Number == number) is not { Offset: var labelOffset, Label: var label } || labelOffset != offset || label != request.Label ||
                 source is not null && (!Known(current, source.DiskNumber, source.Number) || current.Partitions.Single(x => x.DiskNumber == source.DiskNumber && x.Number == source.Number).Offset != source.Offset))
                 return Stop("標籤讀回不符。");
             progress?.Invoke("指派磁碟代號");
             provider.SetLetter(request.DiskNumber, number, request.Letter!.Value);
+            Faults?.Hit("create.after-letter");
             current = ReadTarget(current, request.DiskNumber, number, source?.Offset ?? 0, progress);
             if (!Known(current, request.DiskNumber, number) || current.Partitions.Single(x => x.DiskNumber == request.DiskNumber && x.Number == number) is not { Offset: var letterOffset, Letter: var letter } || letterOffset != offset || letter != request.Letter ||
                 source is not null && (!Known(current, source.DiskNumber, source.Number) || current.Partitions.Single(x => x.DiskNumber == source.DiskNumber && x.Number == source.Number).Offset != source.Offset))
@@ -311,7 +376,7 @@ public sealed class OperationRunner(IStorageProvider provider, char? systemDrive
             if (pending is not null) pendingStore?.Clear();
             return new(true, "新槽建立完成。", current, scans);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!FaultPoints.IsSimulated(ex))
         {
             return new(false, $"執行停止：{ex.Message} 請檢查目前磁碟狀態，勿重複執行已完成的步驟。", current, scans, pending is not null);
         }

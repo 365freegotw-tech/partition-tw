@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using PartitionTW.Core;
 
-namespace PartitionTW.App.Storage;
+namespace PartitionTW.Worker.Storage;
 
 public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider, IVolumeProbe, IReadProbeSource, IDisposable
 {
@@ -74,25 +74,26 @@ public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider
         if (_worker is { IsReady: true, Process.HasExited: false }) return;
         KillWorkerLocked();
         var psi = CreateWorkerStartInfo();
-        var process = Process.Start(psi) ?? throw new InvalidOperationException("無法啟動 Windows Storage 常駐服務。");
+        var child = new Process { StartInfo = psi };
+        if (!child.Start()) { child.Dispose(); throw new InvalidOperationException("無法啟動 Windows Storage 常駐服務。"); }
         var errors = new StringBuilder();
-        var session = new WorkerSession(process, errors);
-        process.ErrorDataReceived += (_, args) =>
+        var session = new WorkerSession(child, errors);
+        child.ErrorDataReceived += (_, args) =>
         {
             if (args.Data is null) return;
             lock (errors) errors.AppendLine(args.Data);
             if (args.Data.StartsWith("CMDLET ", StringComparison.Ordinal))
                 ReadLog?.Invoke($"{session.CurrentContext} {args.Data}");
         };
-        process.BeginErrorReadLine();
+        child.BeginErrorReadLine();
         try
         {
             while (true)
             {
-                var line = await process.StandardOutput.ReadLineAsync(cancellationToken);
+                var line = await child.StandardOutput.ReadLineAsync(cancellationToken);
                 if (line is null)
                 {
-                    process.WaitForExit(500);
+                    child.WaitForExit(500);
                     string errorText;
                     lock (errors) errorText = errors.ToString().Trim();
                     var lastLine = errorText.Split('\n', StringSplitOptions.RemoveEmptyEntries)
@@ -134,7 +135,7 @@ public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider
         await _workerLock.WaitAsync(cancellationToken);
         try
         {
-            ReadLog?.Invoke("WORKER RESET killing and restarting persistent PowerShell process");
+            ReadLog?.Invoke("WORKER RESET killing and restarting persistent PowerShell child");
             KillWorkerLocked();
             await EnsureWorkerLockedAsync(cancellationToken);
         }
@@ -233,9 +234,12 @@ public sealed class WindowsStorageProvider : IStorageProvider, IRecoveryProvider
     public void Delete(int disk, int partition) => Run(BridgeRequests.Delete(disk, partition));
     public string WinReInfo() => Run(BridgeRequests.WinReInfo());
     public ulong WinReImageSize(string location) => ulong.Parse(Run(BridgeRequests.WinReImageSize(location)), System.Globalization.CultureInfo.InvariantCulture);
+    public string WinReImageSha256(string location) => Run(BridgeRequests.WinReImageSha256(location)).Trim();
     public bool StandardRecoveryOnly(int disk, int partition) => bool.Parse(Run(BridgeRequests.StandardRecoveryOnly(disk, partition)));
     public void DisableWinRe() => Run(BridgeRequests.DisableWinRe());
     public void StageWinReImage(int disk, int partition) => Run(BridgeRequests.StageWinReImage(disk, partition));
+    // Same location as the bridge's $script:SystemDirectory\Recovery\winre.wim. Runs in this elevated process.
+    public string FlushStagedWinRe() => StagedWinReFlush.Flush(Environment.SystemDirectory);
     public void EnableWinRe() => Run(BridgeRequests.EnableWinRe());
     public void DeleteRecovery(int disk, int partition, ulong offset, ulong size, string diskIdentity) =>
         Run(BridgeRequests.DeleteRecovery(disk, partition, offset, size, diskIdentity));

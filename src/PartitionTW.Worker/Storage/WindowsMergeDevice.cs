@@ -6,7 +6,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 using PartitionTW.Core;
 
-namespace PartitionTW.App.Storage;
+namespace PartitionTW.Worker.Storage;
 
 // The raw layout buffer is preserved byte-for-byte except for the selected entry's offset,
 // temporary GPT attributes and RewritePartition flag. Windows owns the on-disk GPT CRCs.
@@ -14,7 +14,7 @@ public sealed class WindowsMergeDevice : IMergeDevice
 {
     public Action<string>? DiagnosticLog { get; init; }
     private const uint GetLayout = 0x00070050, SetLayout = 0x0007C054, UpdateProperties = 0x00070140;
-    private const uint GetLength = 0x0007405C, LockVolume = 0x00090018, DismountVolume = 0x00090020;
+    private const uint GetLength = 0x0007405C, LockVolume = 0x00090018, DismountVolume = 0x00090020, VolumeDiskExtents = 0x00560000;
     private const uint Read = 0x80000000, Write = 0x40000000, ShareReadWrite = 3, OpenExisting = 3;
     private const uint NoBuffering = 0x20000000, WriteThrough = 0x80000000;
     private const int HeaderBytes = 48, EntryBytes = 144;
@@ -36,6 +36,102 @@ public sealed class WindowsMergeDevice : IMergeDevice
             return handle;
         }
         catch (Exception ex) { DiagnosticLog?.Invoke($"LOCK {letter} failed: {ex}"); handle?.Dispose(); throw; }
+    }
+
+    // Fenced partitions (Hidden + NoDefaultDriveLetter) have no drive letter, yet Windows can still mount NTFS on them
+    // at boot. The device is opened by its live partition number; a volume GUID path is only a fallback. A handle is
+    // locked only when its single disk extent matches the expected disk, offset and size exactly.
+    public IDisposable LockAndDismountPartition(int disk, int partitionNumber, ulong expectedOffset, ulong expectedSize)
+    {
+        if (disk < 0 || partitionNumber < 1 || expectedSize == 0)
+            throw new ArgumentOutOfRangeException(nameof(partitionNumber), "分割區位置不符合規則。");
+        foreach (var path in PartitionPaths(disk, partitionNumber))
+        {
+            // Check the geometry on a query-only handle first, so non-matching volumes are never opened for writing.
+            if (!Matches(path, disk, partitionNumber, expectedOffset, expectedSize, out _)) continue;
+            SafeFileHandle handle;
+            try { handle = Open(path, Read | Write, 0); }
+            catch (IOException ex) { DiagnosticLog?.Invoke($"LOCK partition {disk}:{partitionNumber} open {path} failed: {ex.Message}"); continue; }
+            string extent;
+            try
+            {
+                if (!SingleExtent(handle, out var extentDisk, out var offset, out var size, out extent) ||
+                    extentDisk != (uint)disk || offset != expectedOffset || size != expectedSize)
+                {
+                    DiagnosticLog?.Invoke($"LOCK partition {disk}:{partitionNumber} skipped {path} after reopen: {extent}");
+                    handle.Dispose();
+                    continue;
+                }
+            }
+            catch { handle.Dispose(); throw; }
+            try
+            {
+                Control(handle, LockVolume, null, null);
+                Control(handle, DismountVolume, null, null);
+            }
+            catch (IOException ex)
+            {
+                DiagnosticLog?.Invoke($"LOCK partition {disk}:{partitionNumber} lock or dismount of {path} ({extent}) failed: {ex}");
+                handle.Dispose();
+                throw new IOException("暫時隱藏的資料槽正在被 Windows 或其他程式使用，無法鎖定。", ex);
+            }
+            DiagnosticLog?.Invoke($"LOCK partition {disk}:{partitionNumber} locked and dismounted {path} ({extent})");
+            return handle;
+        }
+        DiagnosticLog?.Invoke($"LOCK partition {disk}:{partitionNumber} no volume matched disk={disk} offset={expectedOffset} size={expectedSize}");
+        throw new IOException("找不到位置與大小相符的暫時隱藏資料槽。");
+    }
+
+    private bool Matches(string path, int disk, int partitionNumber, ulong expectedOffset, ulong expectedSize, out string extent)
+    {
+        SafeFileHandle handle;
+        try { handle = Open(path, 0, 0); }
+        catch (IOException ex) { extent = ""; DiagnosticLog?.Invoke($"LOCK partition {disk}:{partitionNumber} query {path} failed: {ex.Message}"); return false; }
+        using (handle)
+        {
+            if (SingleExtent(handle, out var extentDisk, out var offset, out var size, out extent) &&
+                extentDisk == (uint)disk && offset == expectedOffset && size == expectedSize) return true;
+        }
+        DiagnosticLog?.Invoke($"LOCK partition {disk}:{partitionNumber} skipped {path}: {extent}; expected disk={disk} offset={expectedOffset} size={expectedSize}");
+        return false;
+    }
+
+    private IEnumerable<string> PartitionPaths(int disk, int partitionNumber)
+    {
+        yield return $@"\\?\GLOBALROOT\Device\Harddisk{disk}\Partition{partitionNumber}";
+        var name = new char[1024];
+        var find = FindFirstVolume(name, name.Length);
+        if (find == new IntPtr(-1)) { DiagnosticLog?.Invoke($"LOCK partition volume enumeration failed: {Marshal.GetLastWin32Error()}"); yield break; }
+        try
+        {
+            do
+            {
+                var volume = new string(name, 0, Array.IndexOf(name, '\0') is var end and >= 0 ? end : name.Length).TrimEnd('\\');
+                if (volume.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)) yield return volume;
+            } while (FindNextVolume(find, name, name.Length));
+        }
+        finally { FindVolumeClose(find); }
+    }
+
+    // VOLUME_DISK_EXTENTS: DWORD count, padding, then DISK_EXTENT { DWORD disk; padding; INT64 offset; INT64 length }.
+    private static bool SingleExtent(SafeFileHandle handle, out uint disk, out ulong offset, out ulong size, out string description)
+    {
+        disk = 0; offset = 0; size = 0;
+        var buffer = new byte[8 + 24 * 16];
+        if (!DeviceIoControl(handle, VolumeDiskExtents, null, 0, buffer, buffer.Length, out var returned, IntPtr.Zero))
+        {
+            description = $"extents unavailable error={Marshal.GetLastWin32Error()}";
+            return false;
+        }
+        var count = BitConverter.ToUInt32(buffer, 0);
+        if (returned < 32 || count != 1) { description = $"extents count={count} bytes={returned}"; return false; }
+        disk = BitConverter.ToUInt32(buffer, 8);
+        var start = BitConverter.ToInt64(buffer, 16);
+        var length = BitConverter.ToInt64(buffer, 24);
+        if (start < 0 || length <= 0) { description = $"extent disk={disk} offset={start} size={length}"; return false; }
+        offset = (ulong)start; size = (ulong)length;
+        description = $"extent disk={disk} offset={offset} size={size}";
+        return true;
     }
 
     public Stream OpenDisk(int disk)
@@ -89,8 +185,8 @@ public sealed class WindowsMergeDevice : IMergeDevice
             psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-NonInteractive");
             psi.ArgumentList.Add("-Command");
             psi.ArgumentList.Add($"Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*{upper}:\\*' }} | Select-Object -First 8 -Property Name,ProcessId | ForEach-Object {{ $_.Name + \"`t\" + $_.ProcessId }}");
-            using var p = Process.Start(psi);
-            if (p is null || !p.WaitForExit(5000)) { try { p?.Kill(); } catch { } DiagnosticLog?.Invoke($"LOCK {letter} process lookup timed out"); return ""; }
+            using var p = new Process { StartInfo = psi };
+            if (!p.Start() || !p.WaitForExit(5000)) { try { p.Kill(); } catch { } DiagnosticLog?.Invoke($"LOCK {letter} process lookup timed out"); return ""; }
             var output = p.StandardOutput.ReadToEnd().Trim();
             DiagnosticLog?.Invoke($"LOCK {letter} process lookup exit={p.ExitCode}: {output}");
             return string.Join("、", output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
@@ -155,6 +251,12 @@ public sealed class WindowsMergeDevice : IMergeDevice
     private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[]? input, int inputBytes, byte[]? output, int outputBytes, out int returned, IntPtr overlapped);
+    [DllImport("kernel32.dll", EntryPoint = "FindFirstVolumeW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstVolume(char[] name, int length);
+    [DllImport("kernel32.dll", EntryPoint = "FindNextVolumeW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool FindNextVolume(IntPtr find, char[] name, int length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FindVolumeClose(IntPtr find);
 
     private sealed class AlignedDiskStream(SafeFileHandle handle, long length) : Stream
     {
